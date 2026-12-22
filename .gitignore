@@ -1,0 +1,36 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Build artifacts & Xcode
+build/
+*.xcarchive
+*.dSYM
+*.app/
+*.zip
+*.dmg
+*.pkg
+*.test
+*.out
+coverage.out
+
+# Logs
+*.log
+npm-debug.log*
+
+# Frontend dependencies & bundle output
+frontend/node_modules/
+frontend/dist/
+
+# Local secrets & licenses
+*.menvia-license
+.env
+.env.*
+
+# Editors & local indexes
+.idea/
+.vscode/
+*.swp
+.codegraph/

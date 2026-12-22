@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a bug or unexpected behavior in Menvia.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Menvia! Please fill out the details below so we can reproduce the issue.
+        For security vulnerabilities, please follow our [Security Policy](https://github.com/markho930903/Menvia/blob/main/SECURITY.md) instead.
+  - type: input
+    id: app_version
+    attributes:
+      label: Menvia version
+      description: Found in Settings or Info.plist (e.g., 0.1.3 build 6).
+      placeholder: "0.1.3 (6)"
+    validations:
+      required: true
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS version & chip
+      placeholder: "macOS 27.2.1 (Apple Silicon)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to reproduce the behavior.
+      placeholder: |
+        1. Open Menvia...
+        2. Click on...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Environment diagnostics (optional)
+      description: Paste the output from Settings -> Copy environment diagnostics (contains only status enums, no personal paths or app lists).
+      render: text

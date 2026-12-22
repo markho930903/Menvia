@@ -1,0 +1,634 @@
+/* Light appearance. The window tint stays on its own layer so the native
+   glass and the user's transparency preference remain visible underneath. */
+:root {
+  --alpine: url("./alpine.webp");
+  --decoration: var(--alpine);
+  --primary: #203842;
+  --primary-hover: #2d4e5a;
+}
+
+.stage {
+  background-image:
+    radial-gradient(ellipse at 94% -12%, #f4d9b948, transparent 46%),
+    radial-gradient(ellipse at 1% 85%, #acc9d228, transparent 54%);
+}
+
+aside {
+  background-image: linear-gradient(168deg, #fff6, transparent 50%, #9db6b826);
+  position: relative;
+  isolation: isolate;
+  border-right-color: #364b5012;
+  box-shadow: inset -1px 0 0 #ffffff78;
+}
+
+aside::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: min(35%, 266px);
+  background: var(--decoration) 79% 45% / auto 100% no-repeat;
+  mask-image: linear-gradient(transparent, #000 74%, #0004);
+  opacity: 0.125;
+  filter: grayscale(0.5);
+  pointer-events: none;
+  z-index: -1;
+}
+
+aside .brand {
+  padding-inline: 12px;
+  font-size: 21px;
+  letter-spacing: -0.045em;
+}
+
+nav .navLabel {
+  font-weight: 520;
+  letter-spacing: 0.04em;
+  margin-inline: 13px;
+}
+
+nav button {
+  color: #344349;
+  gap: 12px;
+  padding-inline: 13px;
+  border-radius: 12px;
+  /* Swap text with the selected background in one paint. */
+  transition:
+    box-shadow 0.16s var(--ease),
+    transform 0.11s var(--ease);
+}
+nav button svg.lucide {
+  stroke-width: 1.65;
+}
+nav button:not(:disabled):hover {
+  background: #ffffff87;
+}
+nav button[aria-current="page"],
+nav button[aria-current="page"]:hover {
+  background: linear-gradient(109deg, #2c434c, #1d3037);
+  border-color: #17292d12;
+  color: #fff;
+  font-weight: 560;
+  box-shadow:
+    inset 0 1px 0 #ffffff26,
+    0 2px 3px #1e384116,
+    0 7px 13px -5px #1e384137;
+}
+nav button[aria-current="page"] svg {
+  color: #ffb386;
+}
+nav button[aria-current="page"] kbd {
+  color: #f5fbffd6;
+}
+
+h1 {
+  font-weight: 640;
+  letter-spacing: -0.035em;
+}
+h3 {
+  font-weight: 610;
+}
+h3 svg.lucide {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.8;
+}
+header > .row > button.plain {
+  border-color: #29373d12;
+  min-height: 34px;
+  width: 34px;
+  box-shadow: var(--rim), var(--shadow-ctrl);
+}
+
+button.primary,
+.chooseMode .selected .modePill {
+  background: linear-gradient(170deg, #ffffff0d, transparent), var(--primary);
+  color: white;
+  border-color: #172b3117;
+  box-shadow:
+    inset 0 1px 0 #ffffff2e,
+    0 2px 3px #233a4312,
+    0 5px 12px -5px #152c3547;
+}
+button.primary:not(:disabled):hover {
+  background: var(--primary-hover);
+}
+button.soft {
+  background: var(--tint);
+}
+input:where(:not([type="range"], [type="checkbox"], :focus-visible)),
+select:not(:focus-visible) {
+  background-color: #eff2f1b3;
+  border-color: #263f470d;
+  border-radius: 10px;
+}
+input[type="search"] {
+  border-radius: 99px;
+}
+input::placeholder {
+  color: #687478;
+}
+button.plain {
+  color: #4b5c63;
+}
+.card {
+  background-image: linear-gradient(129deg, #ffffff38, transparent 66%);
+  border-color: #26394114;
+}
+.card .head > h3 {
+  font-size: 14.5px;
+}
+.card .head > button.plain {
+  color: var(--action);
+}
+
+/* Keep the peak clear of the menu preview, even when labels wrap. */
+.menuHero,
+.accessLead,
+.sample {
+  background-image: var(--alpine);
+  background-position: 69% 18%;
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-origin: border-box;
+}
+.landscape {
+  display: none;
+}
+.menuHero,
+.accessLead {
+  border: 1px solid #82582919;
+  box-shadow:
+    inset 0 1px 0 #fffe,
+    0 2px 3px #202f3806,
+    0 11px 25px -14px #2d3f5338;
+}
+.menuHero {
+  padding: 23px 26px;
+  background-image:
+    linear-gradient(
+      95deg,
+      #fffaf1ed 0%,
+      #fff6e9b8 26%,
+      #fff6e918 56%,
+      transparent 69%
+    ),
+    var(--decoration);
+}
+.menuHero h2 {
+  font-size: clamp(23px, 2.6vw, 30px);
+  font-weight: 640;
+  letter-spacing: -0.04em;
+  margin: 9px 0 5px;
+  color: #1c292e;
+}
+.heroCaption,
+.eyebrow {
+  color: #504c45;
+}
+.eyebrow {
+  font-size: 11.5px;
+  font-weight: 520;
+}
+.eyebrow svg {
+  color: #925928;
+}
+.heroActions {
+  margin-top: 18px;
+}
+.menuHero button {
+  border-radius: 99px;
+  padding-inline: 17px;
+}
+.menuArt {
+  align-items: flex-end;
+  inset: 0;
+}
+.menuArt::after {
+  display: none;
+}
+.barIllustration {
+  margin: 0 25px 24px 0;
+  transform: none;
+  color: white;
+  padding: 11px 17px;
+  gap: 14px;
+  border-color: #ffffff70;
+  background: linear-gradient(140deg, #253f5099, #132e3d73);
+  box-shadow:
+    inset 0 1px 0 #ffffff54,
+    inset 0 -1px 1px #ffffff38,
+    0 5px 16px #102b4233,
+    0 1px 3px #102b421c;
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+}
+.barIllustration i {
+  background: #ffffff63;
+}
+.barIllustration svg.lucide {
+  stroke-width: 1.8;
+}
+.accessLead {
+  background-image:
+    linear-gradient(
+      94deg,
+      #fffaf3 2%,
+      #fff8eef2 32%,
+      #fff9f0db 62%,
+      transparent 88%
+    ),
+    var(--decoration);
+  --access-inset: 28%;
+  padding-right: var(--access-inset);
+}
+.accessLead .accessMark {
+  background: #ffffffb8;
+  border-color: #fff;
+  color: var(--primary);
+  box-shadow: var(--shadow-ctrl);
+}
+.accessLead p {
+  color: #40474a;
+}
+.accessBody > p {
+  text-wrap: pretty;
+  max-width: 46ch;
+}
+.accessBody > .row {
+  gap: 6px;
+}
+.accessBody > .row button {
+  padding-inline: 9px;
+}
+.accessBody > .row button.plain {
+  background: #fffc;
+  color: #33454d;
+}
+.accessLead .advanced[open] {
+  background: #ffffffdc;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.group {
+  border: none;
+  background: #53666e0b;
+  padding: 11px 14px 14px;
+}
+.group.over {
+  background: var(--tint);
+}
+.group > .between > b {
+  font-size: 12px;
+  color: #485860;
+}
+.group b small {
+  padding: 1px 6px;
+  background: #23343d0c;
+  border-radius: 99px;
+  font-size: 10.5px;
+}
+.tile > button:first-child {
+  border-color: #2032390e;
+}
+.tile .remove {
+  color: var(--dim);
+  border-color: #23394712;
+  box-shadow: 0 1px 4px #19353e22;
+}
+.tile:hover .remove:hover {
+  color: var(--red);
+}
+.appRow button {
+  background: #213b420d;
+  border: 0;
+  border-radius: 50%;
+  color: var(--action);
+}
+.appRow button:not(:disabled):hover {
+  background: var(--primary);
+  color: white;
+}
+.monogram {
+  box-shadow:
+    inset 0 1px 1px #ffffff75,
+    0 1px 2px #1a2b3217;
+  background-color: #357d9c;
+}
+.monogram[data-color="1"] {
+  background-color: #448270;
+}
+.monogram[data-color="2"] {
+  background-color: #675e9e;
+}
+.monogram[data-color="3"] {
+  background-color: #bc6957;
+}
+.monogram[data-color="4"] {
+  background-color: #466983;
+}
+
+/* Four panoramas from one embedded sheet. Each strip retains a fixed aspect
+   ratio, so the seam never enters the frame when a translation wraps. */
+button.preset {
+  --scene-x: 0%;
+  --scene-y: 0%;
+  --inset: 19px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto 1fr;
+  align-items: start;
+  overflow: hidden;
+  border-radius: var(--radius);
+  padding: 0 0 var(--inset);
+  gap: 0;
+}
+.preset:nth-child(even) {
+  --scene-x: 100%;
+}
+.preset:nth-child(n + 3) {
+  --scene-y: 100%;
+}
+button.preset::before {
+  content: "";
+  grid-area: 1 / 1 / 2 / -1;
+  width: 100%;
+  aspect-ratio: 3.55;
+  background: url("./scenes.webp") var(--scene-x) var(--scene-y) / 201% auto
+    no-repeat;
+  margin-bottom: 21px;
+}
+button.preset span {
+  grid-area: 3 / 1 / 4 / -1;
+  padding-inline: var(--inset);
+  margin-top: 4px;
+}
+button.preset b {
+  grid-area: 2 / 1;
+  padding-inline: var(--inset) 8px;
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+button.preset svg.lucide:first-child {
+  position: absolute;
+  top: 13px;
+  left: 15px;
+  color: white;
+  border-radius: 50%;
+  border: 1px solid #ffffff7a;
+  background: #1e323e55;
+  box-shadow:
+    inset 0 1px 0 #ffffff4a,
+    0 3px 8px #11263418;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+button.preset svg:last-child {
+  position: static;
+  grid-area: 2 / 2;
+  align-self: center;
+  margin-right: var(--inset);
+}
+button.preset:not(:disabled):hover {
+  border-color: #2c525c30;
+}
+[data-page="auto"] .menuHero > button {
+  margin-top: 10px;
+}
+
+/* Instrument panel */
+.card.hero {
+  --dim: #c6d6da;
+  --ink: #fbfdfd;
+  --accent: #89ebe0;
+  --teal: #ffc094;
+  --indigo: #c7b7ff;
+  background:
+    radial-gradient(ellipse at 94% 0%, #4b7476a6, transparent 64%),
+    linear-gradient(120deg, #263f4a, #142d39 88%);
+  color: var(--ink);
+  border-color: #203c4499;
+  box-shadow:
+    inset 0 1px 0 #ffffff28,
+    0 10px 22px -12px #122e3d50;
+}
+.hero .metricPicker button {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.hero .metricPicker button:not(:disabled):hover {
+  background-color: #ffffff09;
+}
+.hero .metricPicker button[aria-pressed="true"] {
+  background: linear-gradient(118deg, #ffffff1f, #ffffff0d);
+  border-color: #ffffff29;
+  box-shadow:
+    inset 0 1px 0 #ffffff21,
+    0 3px 5px #08232b0d;
+}
+.metricPicker strong {
+  font-size: clamp(22px, 3vw, 34px);
+  font-weight: 560;
+}
+.hero .chartInfo select {
+  color-scheme: dark;
+  color: #f5f9fb;
+  background-color: #ffffff0f;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23d2e4e7' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+  border-color: #ffffff25;
+}
+.hero .chartInfo select:hover {
+  background-color: #ffffff1f;
+}
+.hero .chartInfo select:focus-visible {
+  background-color: #1a3941;
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
+.hero .chartDot {
+  outline: 1.5px solid white;
+}
+.hero .chartDot.active {
+  box-shadow: 0 0 0 6px #ffffff2b;
+}
+.hero .chart path[stroke]:not([stroke="currentColor"]) {
+  filter: drop-shadow(0 1px 3px #93f2e343);
+}
+[data-page="overview"] .track,
+[data-page="energy"] .track {
+  height: 10px;
+  border-radius: 3px;
+  mask-image: repeating-linear-gradient(
+    90deg,
+    black 0 5px,
+    transparent 5px 7px
+  );
+}
+[data-page="overview"] .track i,
+[data-page="energy"] .track i {
+  border-radius: 0;
+}
+.quickLinks .navRow {
+  gap: 9px;
+}
+.navRow svg:first-child {
+  stroke-width: 1.8;
+}
+.navRow:not(:disabled):hover {
+  background: var(--card);
+  box-shadow: var(--shadow-lift);
+}
+[data-page="resource"] .three > .card:has(.chart),
+[data-page="network"] .two > .card:has(.chart) {
+  background-image: linear-gradient(170deg, #ffffff8f 28%, #d6e9ee40);
+}
+.splitNumbers > div + div {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+.splitNumbers strong {
+  font-weight: 550;
+}
+
+/* Controls use a finer outline than the previewed material. */
+.materials button {
+  background: #f6f6f4;
+  border-color: var(--line);
+}
+.materials button[aria-pressed="true"] {
+  background: #ebf1f1;
+  color: var(--primary);
+  box-shadow: 0 0 0 0.5px var(--primary);
+  border-color: var(--primary);
+}
+.materialLabel svg {
+  background: var(--primary);
+  color: white;
+  border-radius: 50%;
+  padding: 2px;
+}
+.appearance .sample {
+  height: 96px;
+  background-position: center;
+}
+#appearancePopover .sample {
+  height: 66px;
+}
+.miniWindow {
+  box-shadow:
+    0 6px 16px #26384038,
+    inset 0 1px 0 #fff9;
+}
+/* Keep the other two swatches fixed as references while dragging. */
+.materials [aria-pressed="true"][data-style="glass"] .miniWindow {
+  background: color-mix(
+    in srgb,
+    var(--card) calc(100% - var(--strength, 0%) * 0.82),
+    transparent
+  );
+}
+.materials [aria-pressed="true"][data-style="clear"] .miniWindow {
+  background: color-mix(
+    in srgb,
+    var(--card) calc(100% - var(--strength, 0%)),
+    transparent
+  );
+}
+.miniWindow i {
+  opacity: 1;
+  background: #ec725f;
+}
+.miniWindow i:nth-child(2) {
+  background: #edb54b;
+}
+.miniWindow i:nth-child(3) {
+  background: #5ab86f;
+}
+.transparency input {
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: 99px;
+}
+.transparency input::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to right,
+    var(--primary) var(--transparency),
+    #dce3e3 var(--transparency)
+  );
+  border-radius: 99px;
+  height: 5px;
+}
+.transparency input::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6.5px;
+  background: #fff;
+  border: 1px solid #142c381f;
+  border-radius: 50%;
+  box-shadow:
+    0 1px 2px #132a3333,
+    0 2px 6px #132a331f;
+}
+.transparency input:disabled::-webkit-slider-runnable-track {
+  background: #c9d0d1;
+}
+.transparency input:focus-visible {
+  background: transparent;
+  box-shadow: none;
+}
+.chooseMode button {
+  background: #52656408;
+  border-color: #263c440c;
+}
+.chooseMode .selected {
+  background: var(--tint);
+  border-color: var(--accent);
+  box-shadow: none;
+  color: var(--primary);
+}
+.chooseMode .modePill {
+  box-shadow: var(--shadow-ctrl);
+  font-weight: 560;
+}
+
+@media (max-width: 920px) {
+  .accessLead {
+    --access-inset: 18%;
+    background-position: 54% 20%;
+  }
+  .accessBody > p {
+    max-width: 36ch;
+  }
+  .accessBody > .row button {
+    padding-inline: 7px;
+  }
+  .menuHero .heroCopy {
+    width: 52%;
+  }
+  .menuArt .barIllustration {
+    margin: 0 17px 18px 0;
+  }
+  button.preset {
+    --inset: 15px;
+  }
+  button.preset::before {
+    margin-bottom: 16px;
+  }
+}
+html[data-reduced="true"] {
+  --decoration: none;
+}
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  :root {
+    --decoration: none;
+  }
+  .barIllustration {
+    background: var(--primary);
+  }
+}
+html[data-reduced="true"] .barIllustration {
+  background: var(--primary);
+}
