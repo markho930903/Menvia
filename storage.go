@@ -109,8 +109,11 @@ func top(rows []FileRow, n int) []FileRow {
 func summarize(sizes map[string]int64) []FileRow {
 	var rows []FileRow
 	for name, v := range sizes {
+		if len(rows) >= 100 && (v < rows[99].Size || v == rows[99].Size && name >= rows[99].Path) {
+			continue
+		}
 		rows = append(rows, FileRow{name, v})
-		if len(rows) == 256 {
+		if len(rows) == 100 || len(rows) == 256 {
 			rows = top(rows, 100)
 		}
 	}
@@ -159,7 +162,7 @@ func fileHash(ctx context.Context, x candidate, buf []byte) ([32]byte, error) {
 	if !valid() {
 		return zero, errors.New("文件已变化")
 	}
-	copy(zero[:], h.Sum(nil))
+	h.Sum(zero[:0])
 	return zero, nil
 }
 func filePartialHash(ctx context.Context, x candidate, buf []byte) ([32]byte, error) {
@@ -199,7 +202,7 @@ func filePartialHash(ctx context.Context, x candidate, buf []byte) ([32]byte, er
 	if !valid() {
 		return zero, errors.New("文件已变化")
 	}
-	copy(zero[:], h.Sum(nil))
+	h.Sum(zero[:0])
 	return zero, nil
 }
 func scanTree(ctx context.Context, root string, full bool, publish func(ScanReport)) {
@@ -214,12 +217,6 @@ func scanTree(ctx context.Context, root string, full bool, publish func(ScanRepo
 	}
 	rootBase := filepath.Base(root)
 	baseIsCache := rootBase == "Caches" || rootBase == ".cache"
-	update := func() {
-		if time.Since(last) > 200*time.Millisecond {
-			last = time.Now()
-			publish(r)
-		}
-	}
 	info, err := os.Stat(root)
 	if err != nil {
 		r.Error = err.Error()
@@ -283,9 +280,7 @@ func scanTree(ctx context.Context, root string, full bool, publish func(ScanRepo
 			first = p
 		}
 		dir[first] += v
-		if baseIsCache {
-			cache[first] += v
-		} else {
+		if !baseIsCache {
 			rest := rel
 			offset := 0
 			for {
@@ -318,24 +313,32 @@ func scanTree(ctx context.Context, root string, full bool, publish func(ScanRepo
 			sizes[v] = append(sizes[v], makeCandidate(p, fi))
 		}
 		if time.Since(last) > 200*time.Millisecond {
+			last = time.Now()
 			r.Largest = top(r.Largest, 100)
-			update()
+			publish(r)
 			r.Largest = slices.Clone(r.Largest)
 		}
 		return nil
 	})
-	if ctx.Err() == nil {
-		r.Directory = summarize(dir)
+	r.Largest = top(r.Largest, 100)
+	if ctx.Err() != nil {
+		r.Phase = "已取消"
+		publish(r)
+		return
+	}
+	r.Directory = summarize(dir)
+	if baseIsCache {
+		r.Cache = r.Directory
+	} else {
 		r.Cache = summarize(cache)
 	}
-	r.Largest = top(r.Largest, 100)
-	if err != nil && ctx.Err() == nil {
+	if err != nil {
 		r.Error = err.Error()
 		r.Phase = "失败"
 		publish(r)
 		return
 	}
-	identities := map[string]fileStamp{}
+	identities := make(map[string]fileStamp, len(r.Largest)+len(r.Cache))
 	for _, rows := range [][]FileRow{r.Largest, r.Cache} {
 		for _, row := range rows {
 			identities[row.Path] = stampPath(row.Path)
@@ -344,24 +347,14 @@ func scanTree(ctx context.Context, root string, full bool, publish func(ScanRepo
 	if full && ctx.Err() == nil {
 		r.Phase = "校验重复文件"
 		publish(r)
-		type sizeGroup struct {
-			size  int64
-			files []candidate
-		}
-		var groups []sizeGroup
-		for size, files := range sizes {
+		var groups [][]candidate
+		for _, files := range sizes {
 			if len(files) >= 2 {
-				groups = append(groups, sizeGroup{size: size, files: files})
+				groups = append(groups, files)
 			}
 		}
 		if len(groups) > 0 {
-			workers := min(4, max(1, runtime.NumCPU()), len(groups))
-			bufPool := sync.Pool{New: func() any { b := make([]byte, 256*1024); return &b }}
-			jobs := make(chan sizeGroup, len(groups))
-			for _, g := range groups {
-				jobs <- g
-			}
-			close(jobs)
+			workers := min(4, runtime.NumCPU(), len(groups))
 			var (
 				hashMu sync.Mutex
 				sets   []Duplicates
@@ -379,70 +372,81 @@ func scanTree(ctx context.Context, root string, full bool, publish func(ScanRepo
 				hashMu.Unlock()
 			}
 			for range workers {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					bp := bufPool.Get().(*[]byte)
-					buf := *bp
-					defer bufPool.Put(bp)
-					for g := range jobs {
-						if ctx.Err() != nil {
+				wg.Go(func() {
+					buf := make([]byte, 8192)
+					for ctx.Err() == nil {
+						hashMu.Lock()
+						if len(groups) == 0 {
+							hashMu.Unlock()
 							return
 						}
-						var bucket [][]candidate
-						if g.size > partialThreshold {
-							partial := map[[32]byte][]candidate{}
-							for _, x := range g.files {
+						files := groups[0]
+						groups[0] = nil
+						groups = groups[1:]
+						hashMu.Unlock()
+						size := files[0].identity.Size
+						if size > int64(len(buf)) && len(buf) < 256*1024 {
+							buf = make([]byte, 256*1024)
+						}
+						// Keep indices into the size group instead of copying paths and file stamps.
+						hashes := map[[32]byte][]int{}
+						hashFile := func(i int) {
+							sum, err := fileHash(ctx, files[i], buf)
+							if err != nil {
+								recordProgress(0, 1)
+								return
+							}
+							recordProgress(1, 0)
+							hashes[sum] = append(hashes[sum], i)
+						}
+						if size > partialThreshold {
+							partial := map[[32]byte][]int{}
+							for i, x := range files {
 								if ctx.Err() != nil {
 									return
 								}
-								sum, e := filePartialHash(ctx, x, buf[:8192])
-								if e != nil {
+								sum, err := filePartialHash(ctx, x, buf)
+								if err != nil {
 									recordProgress(0, 1)
 									continue
 								}
-								partial[sum] = append(partial[sum], x)
+								partial[sum] = append(partial[sum], i)
 							}
-							for _, cand := range partial {
-								if len(cand) >= 2 {
-									bucket = append(bucket, cand)
+							for _, matches := range partial {
+								if len(matches) < 2 {
+									continue
+								}
+								for _, i := range matches {
+									if ctx.Err() != nil {
+										return
+									}
+									hashFile(i)
 								}
 							}
 						} else {
-							bucket = [][]candidate{g.files}
-						}
-						var localSets []Duplicates
-						var localReclaim int64
-						for _, files := range bucket {
-							hashes := map[[32]byte][]candidate{}
-							for _, x := range files {
+							for i := range files {
 								if ctx.Err() != nil {
 									return
 								}
-								sum, e := fileHash(ctx, x, buf)
-								if e != nil {
-									recordProgress(0, 1)
-									continue
-								}
-								recordProgress(1, 0)
-								hashes[sum] = append(hashes[sum], x)
+								hashFile(i)
 							}
-							for digest, copies := range hashes {
-								if len(copies) < 2 {
-									continue
-								}
-								paths := make([]string, len(copies))
-								// Preserve each file's identity at hash time even if a
-								// later group takes minutes to finish.
-								hashMu.Lock()
-								for i, copy := range copies {
-									paths[i] = copy.path
-									identities[copy.path] = copy.identity
-								}
-								hashMu.Unlock()
-								localSets = append(localSets, Duplicates{Files: paths, Size: g.size, digest: digest})
-								localReclaim += g.size * int64(len(paths)-1)
+						}
+						var localSets []Duplicates
+						var localReclaim int64
+						for digest, copies := range hashes {
+							if len(copies) < 2 {
+								continue
 							}
+							paths := make([]string, len(copies))
+							hashMu.Lock()
+							for i, idx := range copies {
+								x := files[idx]
+								paths[i] = x.path
+								identities[x.path] = x.identity
+							}
+							hashMu.Unlock()
+							localSets = append(localSets, Duplicates{Files: paths, Size: size, digest: digest})
+							localReclaim += size * int64(len(paths)-1)
 						}
 						if len(localSets) > 0 {
 							hashMu.Lock()
@@ -451,17 +455,21 @@ func scanTree(ctx context.Context, root string, full bool, publish func(ScanRepo
 							hashMu.Unlock()
 						}
 					}
-				}()
+				})
 			}
 			wg.Wait()
-			r.groups = sets
-			r.Duplicates = topDuplicates(slices.Clone(sets))
+			if ctx.Err() == nil {
+				r.groups = sets
+				r.Duplicates = topDuplicates(sets)
+			}
 		}
 	}
 	r.Phase = "完成"
-	r.identities = identities
 	if ctx.Err() != nil {
 		r.Phase = "已取消"
+		r.groups, r.Duplicates, r.Reclaimable = nil, nil, 0
+	} else {
+		r.identities = identities
 	}
 	publish(r)
 }
@@ -472,11 +480,8 @@ func topDuplicates(sets []Duplicates) []Duplicates {
 		}
 		return strings.Compare(a.Files[0], b.Files[0])
 	})
-	if len(sets) > 100 {
-		clear(sets[100:])
-		sets = sets[:100]
-	}
-	return sets
+	// The report retains all groups for last-copy checks, including those outside the UI.
+	return slices.Clip(sets[:min(len(sets), 100)])
 }
 func (c *Control) ChooseScan(kind string, duplicate bool) error {
 	if duplicate {
@@ -618,7 +623,7 @@ func (r *ScanReport) forgetMoved(moved map[string]bool) {
 		}
 	}
 	r.groups = groups
-	r.Duplicates = topDuplicates(slices.Clone(groups))
+	r.Duplicates = topDuplicates(groups)
 }
 
 func (s *storageScan) trash(paths []string, ask func(count int, total int64, sample []string) (bool, error), move func(string) error) (int, error) {

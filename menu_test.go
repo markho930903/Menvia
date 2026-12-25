@@ -67,6 +67,30 @@ func TestFoldKeepsTrayHostVisible(t *testing.T) {
 	}
 }
 
+func TestEmptyFoldSwitchSleepsUntilFirstApp(t *testing.T) {
+	f := &mockMenu{allowed: map[string]bool{"chat": true}}
+	m := newMenu(t.TempDir(), f)
+	defer m.end()
+	c := &Control{menu: m, wake: make(chan struct{}, 1)}
+	m.onChange = c.notifyWake
+	if err := m.run("switchOn", ""); err != nil || m.foldSwitchNeedsSync() {
+		t.Fatal("empty layout should sleep", err)
+	}
+	select {
+	case <-c.wake:
+	default:
+	}
+	layout := Layout{Groups: []Group{{Name: "Chat", IDs: []string{"chat"}}}, Delay: 15}
+	if err := c.SaveLayout(layout); err != nil || !m.foldSwitchNeedsSync() || f.allowed["chat"] {
+		t.Fatal("first app was not folded", err)
+	}
+	select {
+	case <-c.wake:
+	default:
+		t.Fatal("saving the first app did not wake the background loop")
+	}
+}
+
 func TestFoldSwitchHidesStatusItemRegisteredAfterStartup(t *testing.T) {
 	f := &mockMenu{allowed: map[string]bool{}}
 	m := newMenu(t.TempDir(), f)

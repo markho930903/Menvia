@@ -77,6 +77,7 @@ type CleanRunResult struct {
 }
 
 type CleanState struct {
+	Progress   uint64 `json:",omitempty"`
 	Report     CleanReport
 	Settings   CleanSettings
 	History    []CleanHistoryEntry
@@ -106,6 +107,7 @@ type cleanEngine struct {
 	lastResult      *CleanRunResult
 	cancel          context.CancelFunc
 	gen             uint64
+	progress        uint64
 	busy            bool
 	ask             func(title, detail, label string) (bool, error)
 	trash           func(string) error
@@ -261,6 +263,10 @@ func recomputeReportTotals(r *CleanReport) {
 func (ce *cleanEngine) state() CleanState {
 	ce.mu.Lock()
 	defer ce.mu.Unlock()
+	return ce.stateLocked()
+}
+
+func (ce *cleanEngine) stateLocked() CleanState {
 	var pending *CleanReminder
 	if ce.store.Pending != nil {
 		p := *ce.store.Pending
@@ -279,7 +285,8 @@ func (ce *cleanEngine) state() CleanState {
 		}
 	}
 	return CleanState{
-		Report: cloneReport(ce.report),
+		Progress: ce.progress,
+		Report:   cloneReport(ce.report),
 		Settings: CleanSettings{
 			WatchUninstall:         ce.store.WatchUninstall,
 			PeriodicEnabled:        ce.store.PeriodicEnabled,
@@ -325,6 +332,7 @@ func (ce *cleanEngine) startScan(category string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	ce.cancel = cancel
 	ce.gen++
+	ce.progress++
 	gen := ce.gen
 	excl := ce.exclusionSetLocked()
 
@@ -370,6 +378,7 @@ func (ce *cleanEngine) runScan(ctx context.Context, gen uint64, env cleanEnv, ta
 			return false
 		}
 		mutate(&ce.report)
+		ce.progress++
 		return true
 	}
 
@@ -1158,6 +1167,22 @@ func (c *Control) CleanState() CleanState {
 		return CleanState{Settings: CleanSettings{PeriodicDays: 7}}
 	}
 	return c.clean.state()
+}
+
+// Only timer polls may skip an unchanged scan. Explicit refreshes always read the full state.
+func (c *Control) CleanScanUpdate(progress uint64) *CleanState {
+	ce := c.clean
+	if ce == nil {
+		state := c.CleanState()
+		return &state
+	}
+	ce.mu.Lock()
+	defer ce.mu.Unlock()
+	if ce.report.Phase == "扫描中" && ce.progress == progress {
+		return nil
+	}
+	state := ce.stateLocked()
+	return &state
 }
 
 func (c *Control) StartCleanScan(category string) error {

@@ -1216,7 +1216,7 @@ static NSDictionary *service(const char *name) {
     IOObjectRelease(entry);
     return CFBridgingRelease(props) ?: @{};
 }
-static NSDictionary *measure(void);
+static NSDictionary *measure(BOOL withTemperature);
 static NSString *sampled = @"";
 static id perform(NSString *op, id payload) {
     if ([op isEqual:@"requestMenuAccess"]) {
@@ -1384,7 +1384,7 @@ static id perform(NSString *op, id payload) {
         return ok(out);
     }
     if ([op isEqual:@"sensors"])
-        return ok(measure());
+        return ok(measure([payload boolValue]));
     if ([op isEqual:@"runningIDs"]) {
         return ok(runningAppMap().allKeys ?: @[]);
     }
@@ -1673,7 +1673,7 @@ static double temperatures(NSString **sensor) {
         *sensor = bestName;
     return highest;
 }
-static NSDictionary *measure(void) {
+static NSDictionary *measure(BOOL withTemperature) {
     id gpuObj = serviceProp("IOAccelerator", CFSTR("PerformanceStatistics"));
     NSDictionary *gpu = [gpuObj isKindOfClass:NSDictionary.class] ? gpuObj : nil;
     NSDictionary *b = service("AppleSmartBattery"), *capacity = b[@"BatteryData"];
@@ -1681,7 +1681,7 @@ static NSDictionary *measure(void) {
            max = [capacity[@"AppleRawMaxCapacity"] doubleValue];
     double watts = [b[@"Voltage"] doubleValue] * [b[@"InstantAmperage"] intValue] / 1000000.;
     NSString *sensor = @"";
-    double degrees = temperatures(&sensor);
+    double degrees = withTemperature ? temperatures(&sensor) : -1;
     uint64_t rx = 0, tx = 0;
     NSMutableArray *interfaces = [NSMutableArray array];
     int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};

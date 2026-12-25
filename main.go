@@ -52,6 +52,9 @@ type Control struct {
 	appReady        atomic.Bool
 	traySwitching   atomic.Bool
 	mu              sync.Mutex
+	appsMu          sync.Mutex
+	appsAt          time.Time
+	appsCache       []string
 	file            string
 	sceneMode       string
 	prefs           Preferences
@@ -142,9 +145,9 @@ var roots = []string{"/Applications", "/System/Applications", "/System/Applicati
 func validApp(p string) bool {
 	return filepath.Clean(p) == p && slices.Contains(roots, filepath.Dir(p)) && strings.HasSuffix(p, ".app") && !strings.HasPrefix(filepath.Base(p), ".")
 }
-func (c *Control) Apps() []string {
+func discoverApps(appRoots []string) []string {
 	apps := []string{}
-	for _, dir := range roots {
+	for _, dir := range appRoots {
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			p := filepath.Join(dir, e.Name())
@@ -157,6 +160,23 @@ func (c *Control) Apps() []string {
 		return strings.ToLower(filepath.Base(apps[i])) < strings.ToLower(filepath.Base(apps[j]))
 	})
 	return apps
+}
+
+func (c *Control) Apps() []string {
+	c.appsMu.Lock()
+	defer c.appsMu.Unlock()
+	if time.Since(c.appsAt) < 10*time.Second {
+		return slices.Clone(c.appsCache)
+	}
+	c.appsCache = discoverApps(roots)
+	c.appsAt = time.Now()
+	return slices.Clone(c.appsCache)
+}
+func (c *Control) invalidateAppsCache() {
+	c.appsMu.Lock()
+	c.appsAt = time.Time{}
+	c.appsCache = nil
+	c.appsMu.Unlock()
 }
 func (c *Control) Open(target string) error {
 	switch target {
@@ -582,7 +602,7 @@ func (c *Control) background() {
 		if needPoll {
 			var s Snapshot
 			if wantsSensors(mode, nil) || wantsSensorRule {
-				s = c.Snapshot()
+				s = c.snapshot(mode == "temperature")
 			} else if mode != "icon" || wantsStatRule {
 				s.Stats = c.Stats()
 			}

@@ -192,7 +192,16 @@ func main() {
 				return
 			}
 			fmt.Println("native panel created")
-			result, e := w.Page().Eval(`(async()=>{await window.mygo.call("Control.Save","gpu",[]);const p=await window.mygo.call("Control.Settings");const s=await window.mygo.call("Control.Snapshot");return p.Mode==="gpu"&&s.Stats.RAM>0&&s.Stats.Disk>0&&s.History.length>1})()`)
+			result, e := w.Page().Eval(`(async () => {
+				const invoke = (name, ...args) => window.mygo.call("Control." + name, ...args);
+				await invoke("Save", "gpu", []);
+				const p = await invoke("Settings");
+				const s = await invoke("Snapshot");
+				const update = await invoke("SnapshotSince", false, s.Sequence - 1);
+				const clean = await invoke("CleanScanUpdate", 0);
+				return p.Mode === "gpu" && s.Stats.RAM > 0 && s.Stats.Disk > 0 && s.History.length > 1 &&
+					update.History.length === update.Sequence - s.Sequence + 1 && clean.Report.Phase === "完成";
+			})()`)
 			fmt.Println("native data and temp settings", result, e)
 			if result != true || e != nil {
 				return

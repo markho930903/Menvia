@@ -138,7 +138,7 @@ function App() {
           : destination,
     live = ["overview", "resource", "network", "energy"].includes(view),
     disk = view === "storage" || view === "clean",
-    s = useData<Snapshot>(live ? "Snapshot" : "", 2000),
+    s = useData<Snapshot>(!live ? "" : view === "resource" ? "Snapshot" : "QuickSnapshot", 2000),
     storage = useData<Snapshot["Stats"]>(disk ? "Stats" : "", 15000);
   const [, update] = useState(0);
   const [msg, show] = useState(""),

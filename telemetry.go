@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,13 +36,15 @@ type Snapshot struct {
 	Down, Up       float64
 	Received, Sent uint64
 	History        []Point
+	Sequence       uint64
 	Since          int64
 	Warning        string
 }
 type telemetry struct {
-	mu   sync.Mutex
-	last time.Time
-	data Snapshot
+	mu              sync.Mutex
+	last            time.Time
+	data            Snapshot
+	withTemperature bool
 }
 
 func delta(now, then uint64) uint64 {
@@ -50,17 +53,42 @@ func delta(now, then uint64) uint64 {
 	}
 	return now - then
 }
-func (c *Control) Snapshot() Snapshot {
+func (c *Control) Snapshot() Snapshot      { return c.snapshot(true) }
+func (c *Control) QuickSnapshot() Snapshot { return c.snapshot(false) }
+
+// If the caller missed a whole window (including a sleep reset), send the full history.
+func (c *Control) SnapshotSince(withTemperature bool, after uint64) Snapshot {
+	v := c.snapshot(withTemperature)
+	if after > 0 && after < v.Sequence && v.Sequence-after < uint64(len(v.History)) {
+		v.History = v.History[len(v.History)-int(v.Sequence-after):]
+	}
+	return v
+}
+
+func (c *Control) snapshot(withTemperature bool) Snapshot {
 	t := &c.tele
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
 	if now.Sub(t.last) < 900*time.Millisecond {
-		return t.data
+		// A newly opened resource view may need temperature before the next tick.
+		v := t.data
+		if withTemperature && !t.withTemperature {
+			if sensors, err := mac.Sensors(true); err == nil {
+				v.Sensors.Temperature, v.Sensors.Sensor = sensors.Temperature, sensors.Sensor
+				v.History = slices.Clone(v.History)
+				v.History[len(v.History)-1].Temp = sensors.Temperature
+				t.data, t.withTemperature = v, true
+			} else {
+				v.Warning = err.Error()
+			}
+		}
+		v.History = slices.Clip(v.History)
+		return v
 	}
-	sensor, e := mac.Sensors()
+	sensor, e := mac.Sensors(withTemperature)
 	base := c.Stats()
-	v := Snapshot{Stats: base, Sensors: sensor, History: t.data.History, Received: t.data.Received, Sent: t.data.Sent, Since: t.data.Since}
+	v := Snapshot{Sequence: t.data.Sequence + 1, Stats: base, Sensors: sensor, History: t.data.History, Received: t.data.Received, Sent: t.data.Sent, Since: t.data.Since}
 	if e != nil {
 		v.Warning = e.Error()
 		v.Sensors.GPU = -1
@@ -79,15 +107,13 @@ func (c *Control) Snapshot() Snapshot {
 		v.Down = float64(rx) / interval
 		v.Up = float64(tx) / interval
 	}
-	n := min(len(v.History)+1, 300)
-	hist := make([]Point, n)
-	if n > 1 {
-		copy(hist, v.History[len(v.History)-(n-1):])
+	// Append past published slices so concurrent IPC and panel readers keep their old points.
+	v.History = append(v.History, Point{now.Unix(), base.CPU, base.Used, v.Sensors.GPU, v.Sensors.Temperature, v.Down, v.Up, v.Sensors.Watts, v.Sensors.Level})
+	if len(v.History) > 300 {
+		v.History = v.History[1:]
 	}
-	hist[n-1] = Point{now.Unix(), base.CPU, base.Used, sensor.GPU, sensor.Temperature, v.Down, v.Up, sensor.Watts, sensor.Level}
-	v.History = hist
-	t.last = now
-	t.data = v
+	t.last, t.data, t.withTemperature = now, v, withTemperature
+	v.History = slices.Clip(v.History)
 	return v
 }
 

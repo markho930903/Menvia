@@ -78,6 +78,26 @@ func TestCachedCPUReadings(t *testing.T) {
 	}
 }
 
+func TestMeterReadCache(t *testing.T) {
+	vmCalls := 0
+	m := meter{
+		cpu: -1,
+		ticks: func(_ uint32, _ int32, out *[4]uint32, _ *uint32) int32 {
+			*out = [4]uint32{1, 2, 3, 4}
+			return 0
+		},
+		vm: func(_ uint32, _ int32, _ *vmInfo, _ *uint32) int32 {
+			vmCalls++
+			return 0
+		},
+	}
+	first := m.read()
+	second := m.read()
+	if vmCalls != 1 || first != second {
+		t.Fatalf("meter read was not reused: calls=%d first=%+v second=%+v", vmCalls, first, second)
+	}
+}
+
 func TestBackgroundWakeAndExit(t *testing.T) {
 	c := configure(t.TempDir())
 	done := make(chan struct{})

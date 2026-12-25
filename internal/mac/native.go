@@ -99,7 +99,11 @@ type Telemetry struct {
 	Network               string
 }
 
-func Sensors() (Telemetry, error) { var v Telemetry; err := perform("sensors", nil, &v); return v, err }
+func Sensors(withTemperature bool) (Telemetry, error) {
+	var v Telemetry
+	err := perform("sensors", withTemperature, &v)
+	return v, err
+}
 func TestRegistry(data []byte, sets map[string]bool) ([]byte, error) {
 	var b []byte
 	e := perform("fixture", map[string]any{"plist": data, "changes": sets}, &b)

@@ -2,6 +2,27 @@
 
 This document summarizes technical verification results, test coverage, and micro-benchmarks for Menvia.
 
+## Working tree performance checks
+
+Measured on an Apple M1 Pro with Go 1.27.5. Each value is the median of three runs. To repeat the checks, build the UI and run the benchmarks from the repository root.
+
+```sh
+make ui
+go test -run '^$' -bench '^Benchmark(SnapshotFullHistory|SnapshotJSON|CleanPolling|ScanTree|DirectorySummary|PanelItemsWarm)$' -benchmem -count=3 -benchtime=500ms .
+```
+
+| Workload | Reference | Optimized path |
+| --- | ---: | ---: |
+| Fresh sensor sample with 300 history points | 78.77 ms with temperature before this change | 1.65 ms when temperature is unused |
+| Snapshot JSON, 300 points available | 32,455 B for the full response | 462 B for one additional point |
+| Deep Clean JSON, 1,000 synthetic items | 349,494 B for the full response | 4 B for unchanged progress |
+| Top 100 of 100,000 directory entries | 6.28 ms with the previous bounded sort | 0.75 ms with early rejection |
+| Duplicate scan, 2,000 identical 32-byte files | 4.47 MB allocated per scan | 3.81 MB allocated per scan |
+
+The sensor benchmark bypasses the 900 ms snapshot cache. The resource page and temperature indicator still request temperature, which took 73.46 ms for a fresh full sample. The dashboard requests full history on entry and resume. The cleaner returns full state when progress changes or a scan ends. JSON sizes exclude the IPC envelope and rendering. The directory ranking benchmark excludes traversal and hashing.
+
+The duplicate scan took about 50 ms both before and after. Allocation totals measure Go heap traffic per scan. Peak process memory, sustained idle CPU, energy use and time to present the popover require separate measurements.
+
 ## 0.1.3 (build 6)
 
 Verified on Apple Silicon running macOS 27.2.1 (`arm64`, minimum deployment target macOS 27.0):

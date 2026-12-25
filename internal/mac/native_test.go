@@ -13,7 +13,11 @@ import (
 )
 
 func TestSensors(t *testing.T) {
-	v, e := Sensors()
+	v, e := Sensors(false)
+	if e != nil || v.Temperature != -1 || v.Sensor != "" {
+		t.Fatal(v, e)
+	}
+	v, e = Sensors(true)
 	if e != nil || v.GPU > 100 || v.Temperature > 130 {
 		t.Fatal(v, e)
 	}

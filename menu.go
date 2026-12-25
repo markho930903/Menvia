@@ -399,7 +399,16 @@ func (m *menuEngine) applyWithResume(want, resume []string) error {
 func (m *menuEngine) foldSwitchNeedsSync() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return (m.switchOn || len(m.owned) > 0) && !m.closed && !m.recoveryPending && m.pending == nil && m.preview == ""
+	return m.foldSwitchNeedsSyncLocked()
+}
+
+func (m *menuEngine) foldSwitchNeedsSyncLocked() bool {
+	if m.closed || m.recoveryPending || m.pending != nil || m.preview != "" {
+		return false
+	}
+	return len(m.owned) > 0 || m.switchOn && slices.ContainsFunc(m.layout.Groups, func(g Group) bool {
+		return len(g.IDs) > 0
+	})
 }
 
 func (m *menuEngine) writeChanges(diff map[string]bool, attach map[string]string) error {
@@ -442,7 +451,7 @@ func (m *menuEngine) writeChanges(diff map[string]bool, attach map[string]string
 func (m *menuEngine) reconcileFoldSwitch() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if (!m.switchOn && len(m.owned) == 0) || m.closed || m.recoveryPending || m.pending != nil || m.preview != "" {
+	if !m.foldSwitchNeedsSyncLocked() {
 		return nil
 	}
 	state, err := m.driver.read()

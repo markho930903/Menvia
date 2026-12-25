@@ -126,6 +126,7 @@ export type Snapshot = {
   Down: number;
   Up: number;
   History: Point[];
+  Sequence: number;
   Received: number;
   Sent: number;
   Since: number;
@@ -227,6 +228,7 @@ export type CleanRunResult = {
   Canceled: boolean;
 };
 export type CleanState = {
+  Progress?: number;
   Report: CleanReport;
   Settings: CleanSettings;
   History: CleanHistoryEntry[];
@@ -268,6 +270,30 @@ export async function run(f: () => Promise<unknown>, success = "") {
 export function go(id: string) {
   window.dispatchEvent(new CustomEvent("navigate", { detail: id }));
 }
+function sameStrings(a?: string[] | null, b?: string[] | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+function sameLayout(a: Layout, b: Layout): boolean {
+  if (
+    a.Shortcut !== b.Shortcut ||
+    a.FoldSwitch !== b.FoldSwitch ||
+    a.Delay !== b.Delay ||
+    a.Click !== b.Click ||
+    !sameStrings(a.StartupGroups, b.StartupGroups) ||
+    a.Groups.length !== b.Groups.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.Groups.length; i++) {
+    const x = a.Groups[i];
+    const y = b.Groups[i];
+    if (x.Name !== y.Name || !sameStrings(x.IDs, y.IDs)) return false;
+  }
+  return true;
+}
 function samePayload(method: string, prev: unknown, next: unknown): boolean {
   if (Object.is(prev, next)) return true;
   if (prev == null || next == null) return false;
@@ -284,19 +310,14 @@ function samePayload(method: string, prev: unknown, next: unknown): boolean {
       a.Checking !== b.Checking ||
       a.NeedsRestore !== b.NeedsRestore ||
       a.SwitchOn !== b.SwitchOn ||
-      JSON.stringify(a.Managed) !== JSON.stringify(b.Managed) ||
-      JSON.stringify(a.StillVisible) !== JSON.stringify(b.StillVisible) ||
-      JSON.stringify(a.Repairable) !== JSON.stringify(b.Repairable) ||
-      a.Folded?.length !== b.Folded?.length ||
+      !sameStrings(a.Managed, b.Managed) ||
+      !sameStrings(a.StillVisible, b.StillVisible) ||
+      !sameStrings(a.Repairable, b.Repairable) ||
+      !sameStrings(a.Folded, b.Folded) ||
       a.Apps?.length !== b.Apps?.length ||
-      JSON.stringify(a.Layout) !== JSON.stringify(b.Layout)
+      !sameLayout(a.Layout, b.Layout)
     ) {
       return false;
-    }
-    if (a.Folded && b.Folded) {
-      for (let i = 0; i < a.Folded.length; i++) {
-        if (a.Folded[i] !== b.Folded[i]) return false;
-      }
     }
     if (a.Apps && b.Apps) {
       for (let i = 0; i < a.Apps.length; i++) {
@@ -333,12 +354,13 @@ function samePayload(method: string, prev: unknown, next: unknown): boolean {
     }
     return true;
   }
-  if (method === "Snapshot") {
+  if (method === "Snapshot" || method === "QuickSnapshot") {
     const a = prev as Snapshot;
     const b = next as Snapshot;
     const ah = a.History?.at(-1);
     const bh = b.History?.at(-1);
     return (
+      a.Sequence === b.Sequence &&
       a.History?.length === b.History?.length &&
       ah?.At === bh?.At &&
       ah?.CPU === bh?.CPU &&
@@ -351,6 +373,7 @@ function samePayload(method: string, prev: unknown, next: unknown): boolean {
       a.Since === b.Since &&
       a.Warning === b.Warning &&
       a.Stats.CPU === b.Stats.CPU &&
+      a.Stats.RAM === b.Stats.RAM &&
       a.Stats.Used === b.Stats.Used &&
       a.Stats.Compressed === b.Stats.Compressed &&
       a.Stats.Wired === b.Stats.Wired &&
@@ -362,8 +385,11 @@ function samePayload(method: string, prev: unknown, next: unknown): boolean {
       a.Sensors.Sensor === b.Sensors.Sensor &&
       a.Sensors.Thermal === b.Sensors.Thermal &&
       a.Sensors.Level === b.Sensors.Level &&
+      a.Sensors.Cycles === b.Sensors.Cycles &&
+      a.Sensors.Health === b.Sensors.Health &&
       a.Sensors.AC === b.Sensors.AC &&
       a.Sensors.Charging === b.Sensors.Charging &&
+      a.Sensors.Battery === b.Sensors.Battery &&
       a.Sensors.Watts === b.Sensors.Watts &&
       a.Sensors.Network === b.Sensors.Network
     );
@@ -374,8 +400,7 @@ function samePayload(method: string, prev: unknown, next: unknown): boolean {
     method === "Stats" ||
     method === "Automations" ||
     method === "License" ||
-    method === "Login" ||
-    method === "CleanState"
+    method === "Login"
   ) {
     return JSON.stringify(prev) === JSON.stringify(next);
   }
@@ -401,13 +426,33 @@ export function useData<T>(
       last.current = method + params;
     }
     let delay = typeof period === "number" ? period : 0;
+    let previous: T | undefined;
+    async function read(initial: boolean): Promise<T> {
+      if (!initial && previous !== undefined) {
+        if (method === "CleanState") {
+          const { Progress } = previous as CleanState;
+          if (Progress)
+            return (await call<T | null>("CleanScanUpdate", Progress)) ?? previous;
+        }
+        if (method === "Snapshot" || method === "QuickSnapshot") {
+          const last = previous as Snapshot;
+          const update = await call<Snapshot>("SnapshotSince", method === "Snapshot", last.Sequence);
+          if (update.Since === last.Since && update.Sequence - last.Sequence === update.History.length)
+            update.History = last.History.concat(update.History).slice(-300);
+          return update as T;
+        }
+      }
+      return call<T>(method, ...args);
+    }
     async function poll(initial = false) {
       if (!method || running || (!initial && document.hidden)) return;
       running = true;
       try {
-        const r = await call<T>(method, ...JSON.parse(params));
+        const r = await read(initial);
         if (alive) {
           if (typeof period === "function") delay = period(r);
+          if (method === "Snapshot" || method === "QuickSnapshot" || method === "CleanState")
+            previous = r;
           setData((prev) => (samePayload(method, prev, r) ? prev : r));
           fail((prev) => (prev === "" ? prev : ""));
         }
@@ -420,7 +465,7 @@ export function useData<T>(
     }
     const visibility = () => {
       clearTimeout(timer);
-      if (!document.hidden) void poll();
+      if (!document.hidden) void poll(true);
     };
     if (period) document.addEventListener("visibilitychange", visibility);
     if (method === "License") window.addEventListener("license-updated", next);

@@ -32,9 +32,16 @@ type meter struct {
 	vm          func(uint32, int32, *vmInfo, *uint32) int32
 	prev        [4]uint32
 	at, checked time.Time
+	pressureAt  time.Time
+	diskAt      time.Time
+	pressure    string
+	diskTotal   int64
+	diskFree    int64
 	cpu         float64
 	ram         float64
 	pageGiB     float64
+	last        sample
+	sampleAt    time.Time
 }
 
 func newMeter() *meter {
@@ -89,8 +96,12 @@ func (m *meter) sampleCPU(now time.Time) {
 func (m *meter) read() sample {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
+	if now.Sub(m.sampleAt) < 250*time.Millisecond {
+		return m.last
+	}
 	var s sample
-	m.sampleCPU(time.Now())
+	m.sampleCPU(now)
 	s.CPU = m.cpu
 	const gib = 1 << 30
 	if m.ram == 0 {
@@ -101,17 +112,21 @@ func (m *meter) read() sample {
 		m.pageGiB = float64(os.Getpagesize()) / gib
 	}
 	s.RAM = m.ram
-	level, _ := unix.SysctlUint32("kern.memorystatus_vm_pressure_level")
-	switch level {
-	case 1:
-		s.Pressure = "正常"
-	case 2:
-		s.Pressure = "偏高"
-	case 4:
-		s.Pressure = "高"
-	default:
-		s.Pressure = "未知"
+	if now.Sub(m.pressureAt) >= 500*time.Millisecond {
+		level, _ := unix.SysctlUint32("kern.memorystatus_vm_pressure_level")
+		switch level {
+		case 1:
+			m.pressure = "正常"
+		case 2:
+			m.pressure = "偏高"
+		case 4:
+			m.pressure = "高"
+		default:
+			m.pressure = "未知"
+		}
+		m.pressureAt = now
 	}
+	s.Pressure = m.pressure
 	var v vmInfo
 	n := uint32(36 + 128)
 	if m.vm(m.host, 4, &v, &n) == 0 && n >= 36 {
@@ -120,10 +135,17 @@ func (m *meter) read() sample {
 		s.Wired = float64(v.Wired) * pg
 		s.Used = s.Compressed + s.Wired + max(0, float64(v.Anonymous)-float64(v.Purgeable))*pg
 	}
-	if total, free, ok := dataVolumeSpace(); ok {
-		s.Disk = float64(total) / 1e9
-		s.Free = float64(free) / 1e9
+	if now.Sub(m.diskAt) >= 5*time.Second {
+		if total, free, ok := dataVolumeSpace(); ok {
+			m.diskTotal, m.diskFree = total, free
+		}
+		m.diskAt = now
 	}
+	if m.diskTotal > 0 {
+		s.Disk = float64(m.diskTotal) / 1e9
+		s.Free = float64(m.diskFree) / 1e9
+	}
+	m.last, m.sampleAt = s, now
 	return s
 }
 

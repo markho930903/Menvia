@@ -335,7 +335,7 @@ func (p *panelView) listen() {
 				p.loading.Set(false)
 			})
 			if n%2 == 0 {
-				v := p.control.Snapshot()
+				v := p.control.QuickSnapshot()
 				ctx.Post(func() { p.sample.Set(&v) })
 			}
 			select {

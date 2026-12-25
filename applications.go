@@ -205,12 +205,13 @@ func (c *Control) InspectApp(path string) (Details, error) {
 	}
 	totals := make([]int64, len(d.Files))
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
 	for i, p := range d.Files {
-		wg.Add(1)
-		go func(idx int, target string) {
-			defer wg.Done()
-			totals[idx] = pathSize(target, 4000)
-		}(i, p)
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			totals[i] = pathSize(p, 4000)
+		})
 	}
 	wg.Wait()
 	d.Sizes = make(map[string]int64, len(d.Files))
@@ -311,6 +312,7 @@ func (c *Control) RemoveApp(path string, related []string) error {
 	if e = mygo.Shell.TrashItem(path); e != nil {
 		return e
 	}
+	c.invalidateAppsCache()
 	for _, p := range userFiles {
 		move := func() error {
 			if !checkExistingPath(p) || identities[p] != stampPath(p) {

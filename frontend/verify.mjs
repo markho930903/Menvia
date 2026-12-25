@@ -54,6 +54,7 @@ try {
     ];
     const data = {
       Snapshot: {
+        Sequence: cpu.length,
         History: cpu.map((v, i) => ({
           At: Date.now() / 1000 - (29 - i) * 2,
           CPU: v,
@@ -191,6 +192,7 @@ try {
         LastResult: null,
       },
     };
+    data.QuickSnapshot = data.Snapshot;
     data.Stats = data.Snapshot.Stats;
     data.ToolStatus = { AwakeUntil: 0, Color: "" };
     data.Language = { Locale: "zh-Hans", Choice: "", Messages: null };
@@ -390,10 +392,27 @@ try {
           };
         if (k === "ChangeLogin" || k === "RemoveApp")
           throw Error("unexpected action");
+        if (k === "SnapshotSince") {
+          const snap = data.Snapshot;
+          if (args[1] !== snap.Sequence) throw Error("outdated snapshot cursor");
+          const point = { ...snap.History.at(-1), At: snap.History.at(-1).At + 2 };
+          snap.Sequence++;
+          snap.History.push(point);
+          return structuredClone({ ...snap, History: [point] });
+        }
+        if (k === "CleanScanUpdate") {
+          if (args[0] !== 7) throw Error("unexpected scan progress token");
+          if (window.pendingReads > 0) {
+            window.pendingReads--;
+            return null;
+          }
+          return structuredClone(data.CleanState);
+        }
         if (k === "CleanState" && window.pendingReads > 0) {
           window.pendingReads--;
           return {
             ...structuredClone(data.CleanState),
+            Progress: 7,
             Report: {
               Phase: "扫描中", Current: "junk", DoneModules: 0,
               TotalModules: 8, Categories: [], ScannedAt: 0,
@@ -401,7 +420,7 @@ try {
           };
         }
         if (k === "StartCleanScan") {
-          // Exercise two identical progress responses before completion.
+          // Exercise an unchanged progress response before completion.
           window.pendingReads = 2;
           const cats = [
             {
@@ -1414,6 +1433,9 @@ try {
   );
   await btn("刷新数据").click();
   await p.getByText("CPU 持续高负载", { exact: true }).waitFor();
+  const sequence = await p.evaluate(() => window.testSnapshot.Sequence);
+  await p.waitForFunction((seq) => window.testSnapshot.Sequence > seq, sequence);
+  await p.getByText("CPU 持续高负载", { exact: true }).waitFor();
   await p.locator(".insight button").click();
   await p.locator(".proc:not(.procHead)").first().waitFor();
   assert.equal(await p.locator('.procHead button[aria-pressed="true"]').textContent(),"CPU ↓");
@@ -1447,6 +1469,9 @@ try {
   assert.equal(await p.locator(".cleanBar").count(), 0);
   await btn("立即扫描").click();
   await p.getByText("com.removed.App", { exact: true }).waitFor();
+  assert.ok(await p.evaluate(() =>
+    window.records.filter(([k]) => k === "CleanScanUpdate").length >= 2,
+  ), "unchanged progress must keep polling until completion");
   assert.equal(await p.getByText("未扫描", { exact: true }).count(), 7);
   assert.deepEqual(
     await p.evaluate(() =>
@@ -1629,7 +1654,7 @@ try {
   }
   await nav(9);
   const calls = () =>
-    p.evaluate(() => window.records.filter(([k]) => k === "Snapshot").length);
+    p.evaluate(() => window.records.filter(([k]) => ["Snapshot", "QuickSnapshot", "SnapshotSince"].includes(k)).length);
   const before = await calls();
   await p.waitForTimeout(2200);
   assert.equal(await calls(), before, "settings should be idle");

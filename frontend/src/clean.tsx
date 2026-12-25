@@ -1,5 +1,5 @@
-import { tr, message } from "./i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { language, tr, message } from "./i18n";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Clock,
@@ -232,24 +232,20 @@ const moduleMeta = [
   },
 ] as const;
 
-function CleanRow({
+const CleanRow = memo(function CleanRow({
   item,
   checked,
   disabled,
   isPro,
   onToggle,
-  onReveal,
-  onIgnore,
-  onToggleLaunch,
+  refresh,
 }: {
   item: CleanItem;
   checked: boolean;
   disabled: boolean;
   isPro: boolean;
-  onToggle: (checked: boolean) => void;
-  onReveal: () => void;
-  onIgnore: () => void;
-  onToggleLaunch: (enable: boolean) => void;
+  onToggle: (id: string, checked: boolean) => void;
+  refresh: () => void;
 }) {
   const blocked = !selectable(item, isPro) || disabled;
   return (
@@ -259,7 +255,7 @@ function CleanRow({
         aria-label={tr("选择 {0}", cleanLabel(item.Name))}
         disabled={blocked}
         checked={checked}
-        onChange={(e) => onToggle(e.target.checked)}
+        onChange={(e) => onToggle(item.ID, e.target.checked)}
       />
       <div className="cleanItemMain">
         <div className="cleanItemTitle">
@@ -318,7 +314,10 @@ function CleanRow({
         <Btn
           kind="plain"
           disabled={blocked}
-          onClick={() => onToggleLaunch(item.LaunchState === "disabled")}
+          onClick={async () => {
+            await call("ToggleLaunchItem", item.ID, item.LaunchState === "disabled");
+            refresh();
+          }}
         >
           {item.LaunchState === "disabled" ? tr("启用") : tr("停用")}
         </Btn>
@@ -328,7 +327,7 @@ function CleanRow({
           kind="plain"
           title={tr("在访达中显示")}
           disabled={disabled}
-          onClick={onReveal}
+          onClick={() => call("RevealCleanItem", item.ID)}
         >
           <FolderOpen />
         </Btn>
@@ -338,14 +337,17 @@ function CleanRow({
           kind="plain"
           title={tr("不再提示此项")}
           disabled={disabled}
-          onClick={onIgnore}
+          onClick={async () => {
+            await call("IgnoreCleanItem", item.ID);
+            refresh();
+          }}
         >
           <EyeOff />
         </Btn>
       )}
     </div>
   );
-}
+});
 
 function Outcome({ result }: { result: CleanState["History"][number] }) {
   return (
@@ -474,6 +476,16 @@ export function Clean({
         .map((it) => it.ID);
     });
   }, [rep, items, isPro, license.data, complete, scanning]);
+
+  const toggleItem = useCallback((id: string, checked: boolean) => {
+    setSelected((prev) =>
+      checked
+        ? prev.includes(id)
+          ? prev
+          : [...prev, id]
+        : prev.filter((x) => x !== id),
+    );
+  }, []);
 
   if (!data) {
     return <Load error={state.error} retry={state.next} />;
@@ -607,16 +619,6 @@ export function Clean({
       setBusy(false);
     }
   }
-
-  const toggleItem = (id: string, checked: boolean) => {
-    setSelected((prev) =>
-      checked
-        ? prev.includes(id)
-          ? prev
-          : [...prev, id]
-        : prev.filter((x) => x !== id),
-    );
-  };
 
   function selectSafe(scope: CleanItem[]) {
     const safe = scope.filter((it) => recommended(it, isPro));
@@ -1005,21 +1007,13 @@ export function Clean({
               : visible.filter((it) => it.Confidence !== "low");
             const row = (it: CleanItem) => (
               <CleanRow
-                key={it.ID}
+                key={language.Locale + it.ID}
                 item={it}
                 checked={selectedSet.has(it.ID)}
                 disabled={busy || !complete}
                 isPro={isPro}
-                onToggle={(v) => toggleItem(it.ID, v)}
-                onReveal={() => call("RevealCleanItem", it.ID)}
-                onIgnore={async () => {
-                  await call("IgnoreCleanItem", it.ID);
-                  state.next();
-                }}
-                onToggleLaunch={async (en) => {
-                  await call("ToggleLaunchItem", it.ID, en);
-                  state.next();
-                }}
+                onToggle={toggleItem}
+                refresh={state.next}
               />
             );
             const done = cat.Status === "done";
