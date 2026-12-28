@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -48,6 +49,7 @@ type menuVerification struct {
 	checks       map[string]mac.MenuCheck
 	healed       map[string]int
 	healCooldown map[string]time.Time
+	cycling      map[string]bool
 }
 
 type healTask struct {
@@ -117,7 +119,7 @@ func (m *menuEngine) requestCheckPeriodic(interval time.Duration) {
 func (m *menuEngine) requestCheck() {
 	v := &m.verify
 	d, ok := m.driver.(visibilityDriver)
-	if !ok || m.closed || len(m.owned) == 0 || v.busy || v.timer != nil || (!v.last.IsZero() && time.Since(v.last) < 4*time.Second) {
+	if !ok || m.closed || len(m.owned) == 0 || v.busy || v.healBusy || len(v.cycling) > 0 || v.timer != nil || (!v.last.IsZero() && time.Since(v.last) < 4*time.Second) {
 		return
 	}
 	v.busy = true
@@ -176,12 +178,98 @@ func (m *menuEngine) requestCheck() {
 	}()
 }
 
+// cycleSwitchLocked pulses an owned switch true -> 180ms -> false so
+// MenuBarAgent re-evaluates visibility. Caller must hold m.mu; returns with
+// m.mu held. Keeps cycling[id] set across unlocked sleeps so concurrent
+// reconcileFoldSwitch or changeSwitches calls never mistake the pulse for an
+// external manual restore.
+func (m *menuEngine) cycleSwitchLocked(id string, generation uint64) (aborted bool, err error) {
+	if m.verify.cycling == nil {
+		m.verify.cycling = make(map[string]bool)
+	}
+	m.verify.cycling[id] = true
+	defer delete(m.verify.cycling, id)
+
+	if err := m.driver.write(map[string]bool{id: true}); err != nil {
+		return false, err
+	}
+
+	stillOwned := func() bool {
+		return !m.closed && !m.recoveryPending && m.pending == nil && m.preview == "" &&
+			generation == m.verify.generation && slices.Contains(m.owned, id) &&
+			slices.Contains(m.layout.ids(), id)
+	}
+
+	m.mu.Unlock()
+	time.Sleep(180 * time.Millisecond)
+	m.mu.Lock()
+
+	if !stillOwned() {
+		return true, nil
+	}
+
+	_, canLink := m.driver.(visibilityDriver)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		state, readErr := m.driver.read()
+		if readErr != nil {
+			lastErr = readErr
+		} else {
+			idx := slices.IndexFunc(state.Apps, func(a mac.App) bool { return a.ID == id })
+			if idx < 0 || state.Apps[idx].HostsTray || !state.Apps[idx].Allowed {
+				return false, nil
+			}
+			a := state.Apps[idx]
+			attachLinks := map[string]string{}
+			prevLinks := maps.Clone(m.links)
+			prevExtra := cloneExtraLinks(m.extraLinks)
+			if canLink && a.LinkToken != "" && validLinkToken(a.LinkToken) {
+				attachLinks[id] = a.LinkToken
+				m.replaceLinkLocked(id, a.LinkToken)
+				if recErr := m.record(m.owned); recErr != nil {
+					m.links = prevLinks
+					m.extraLinks = prevExtra
+					lastErr = recErr
+					break
+				}
+			}
+			writeErr := m.writeChanges(map[string]bool{id: false}, attachLinks)
+			if writeErr == nil {
+				if len(attachLinks) > 0 {
+					delete(m.locTokens, id)
+				}
+				return false, nil
+			}
+			lastErr = writeErr
+			if len(attachLinks) > 0 {
+				m.links = prevLinks
+				m.extraLinks = prevExtra
+				_ = m.record(m.owned)
+			}
+		}
+		if attempt < 2 {
+			m.mu.Unlock()
+			time.Sleep(60 * time.Millisecond)
+			m.mu.Lock()
+			if !stillOwned() {
+				return true, nil
+			}
+		}
+	}
+
+	m.warning = lastErr.Error()
+	m.reconcileWriteFailureLocked([]string{id}, nil, nil, nil, nil, time.Now())
+	return false, lastErr
+}
+
 func (m *menuEngine) runAutoHeal(tasks []healTask, generation uint64) {
 	ranAny := false
 	defer func() {
 		m.mu.Lock()
 		m.verify.healBusy = false
 		if ranAny && !m.closed && generation == m.verify.generation {
+			// Clear the 4s check throttle so the 1.1s follow-up check actually runs.
+			m.verify.last = time.Time{}
 			m.scheduleRecheckLocked()
 			m.emitChange()
 		}
@@ -207,56 +295,36 @@ func (m *menuEngine) runAutoHeal(tasks []healTask, generation uint64) {
 			m.mu.Unlock()
 			continue
 		}
-		if m.verify.healCooldown == nil {
-			m.verify.healCooldown = make(map[string]time.Time)
-		}
-		m.verify.healCooldown[task.id] = time.Now().Add(30 * time.Second)
 		if task.kind == "link" {
 			if err := m.startGuard(); err != nil {
 				m.mu.Unlock()
 				continue
 			}
-			if m.links == nil {
-				m.links = make(map[string]string)
-			}
-			prev, hadPrev := m.links[task.id]
-			m.links[task.id] = task.token
+			prevLinks := maps.Clone(m.links)
+			prevExtra := cloneExtraLinks(m.extraLinks)
+			m.addLinkLocked(task.id, task.token)
 			if err := m.record(m.owned); err != nil {
-				if hadPrev {
-					m.links[task.id] = prev
-				} else {
-					delete(m.links, task.id)
-				}
+				m.links = prevLinks
+				m.extraLinks = prevExtra
 				m.mu.Unlock()
 				continue
 			}
-			_ = d.link(task.id, task.token, true)
-			ranAny = true
-			m.mu.Unlock()
-			continue
-		}
-		// "cycle": write true, release mu during the 180ms wait, and re-verify
-		// ownership/generation before writing false so a concurrent restore wins.
-		if err := m.driver.write(map[string]bool{task.id: true}); err != nil {
-			m.mu.Unlock()
-			continue
-		}
-		ranAny = true
-		m.mu.Unlock()
-
-		time.Sleep(180 * time.Millisecond)
-
-		m.mu.Lock()
-		stillOwned := !m.closed && !m.recoveryPending && m.pending == nil && m.preview == "" &&
-			generation == m.verify.generation && slices.Contains(m.owned, task.id) &&
-			slices.Contains(m.layout.ids(), task.id)
-		if stillOwned {
-			state, err = m.driver.read()
-			if err == nil && slices.ContainsFunc(state.Apps, func(a mac.App) bool {
-				return a.ID == task.id && !a.HostsTray && a.Allowed
-			}) {
-				_ = m.driver.write(map[string]bool{task.id: false})
+			if err := d.link(task.id, task.token, true); err != nil {
+				m.warning = err.Error()
+			} else {
+				delete(m.locTokens, task.id)
+				ranAny = true
 			}
+			m.mu.Unlock()
+			continue
+		}
+		if m.verify.healCooldown == nil {
+			m.verify.healCooldown = make(map[string]time.Time)
+		}
+		m.verify.healCooldown[task.id] = time.Now().Add(30 * time.Second)
+		aborted, err := m.cycleSwitchLocked(task.id, generation)
+		if !aborted && err == nil {
+			ranAny = true
 		}
 		m.mu.Unlock()
 	}
@@ -265,7 +333,7 @@ func (m *menuEngine) runAutoHeal(tasks []healTask, generation uint64) {
 func (m *menuEngine) verificationStatus(s *MenuStatus) {
 	m.requestCheck()
 	s.Managed = slices.Clone(m.owned)
-	s.Checking = m.verify.timer != nil || (m.verify.busy && m.verify.last.IsZero())
+	s.Checking = m.verify.timer != nil || m.verify.healBusy || len(m.verify.cycling) > 0 || (m.verify.busy && m.verify.last.IsZero())
 	if s.Source != "" && (!s.Trusted || s.Issue != "") {
 		return
 	}
@@ -318,37 +386,25 @@ func (m *menuEngine) retryFold(id string, repair bool) error {
 		if check.StaleURL == "" {
 			return errors.New("此图标暂时不可收纳")
 		}
-		if m.links == nil {
-			m.links = make(map[string]string)
-		}
-		prev, hadPrev := m.links[id]
-		m.links[id] = check.StaleURL
+		prevLinks := maps.Clone(m.links)
+		prevExtra := cloneExtraLinks(m.extraLinks)
+		m.addLinkLocked(id, check.StaleURL)
 		if err = m.record(m.owned); err != nil {
-			if hadPrev {
-				m.links[id] = prev
-			} else {
-				delete(m.links, id)
-			}
+			m.links = prevLinks
+			m.extraLinks = prevExtra
 			return err
 		}
 		// Even on a sync error the link may already be live. Keep its journal
 		// until the switch has been restored and the button can reappear.
 		err = d.link(id, check.StaleURL, true)
+		if err == nil {
+			delete(m.locTokens, id)
+		}
 	} else {
-		// Keep the existing journal throughout both writes, including failures.
-		// Release mu during the 180ms pause and re-check ownership/generation
-		// before writing false so a concurrent restore wins.
-		if err = m.driver.write(map[string]bool{id: true}); err == nil {
-			m.mu.Unlock()
-			time.Sleep(180 * time.Millisecond)
-			m.mu.Lock()
-			if !m.closed && !m.recoveryPending && m.pending == nil && m.preview == "" &&
-				generation == m.verify.generation && slices.Contains(m.owned, id) &&
-				slices.Contains(m.layout.ids(), id) {
-				err = m.driver.write(map[string]bool{id: false})
-			} else {
-				return errors.New("菜单栏设置已经变化，请刷新后重试")
-			}
+		var aborted bool
+		aborted, err = m.cycleSwitchLocked(id, generation)
+		if aborted {
+			return errors.New("菜单栏设置已经变化，请刷新后重试")
 		}
 	}
 	m.switchesChanged()
@@ -360,15 +416,25 @@ func (m *menuEngine) retryFold(id string, repair bool) error {
 // the link immediately after enabling the switch can leave the item hidden
 // even though the original record has been restored. Wait once per batch.
 func (m *menuEngine) restoreLinks(keep, resume []string) error {
-	var pending []string
+	pendingSet := map[string]bool{}
 	for id := range m.links {
 		if !slices.Contains(keep, id) && !slices.Contains(resume, id) {
-			pending = append(pending, id)
+			pendingSet[id] = true
 		}
 	}
-	if len(pending) == 0 {
+	for id, extras := range m.extraLinks {
+		if len(extras) > 0 && !slices.Contains(keep, id) && !slices.Contains(resume, id) {
+			pendingSet[id] = true
+		}
+	}
+	if len(pendingSet) == 0 {
 		return nil
 	}
+	pending := make([]string, 0, len(pendingSet))
+	for id := range pendingSet {
+		pending = append(pending, id)
+	}
+	slices.Sort(pending)
 	d, ok := m.driver.(visibilityDriver)
 	if !ok {
 		return errors.New("系统接口暂不可用")
@@ -376,10 +442,26 @@ func (m *menuEngine) restoreLinks(keep, resume []string) error {
 	d.waitForRestore(pending)
 	var errs []error
 	for _, id := range pending {
-		if err := d.link(id, m.links[id], false); err != nil {
-			errs = append(errs, err)
-		} else {
-			delete(m.links, id)
+		extras := m.extraLinks[id]
+		failedExtra := false
+		for i := len(extras) - 1; i >= 0; i-- {
+			if err := d.link(id, extras[i], false); err != nil {
+				errs = append(errs, err)
+				m.extraLinks[id] = extras[:i+1]
+				failedExtra = true
+				break
+			}
+		}
+		if failedExtra {
+			continue
+		}
+		delete(m.extraLinks, id)
+		if tok, ok := m.links[id]; ok {
+			if err := d.link(id, tok, false); err != nil {
+				errs = append(errs, err)
+			} else {
+				delete(m.links, id)
+			}
 		}
 	}
 	return errors.Join(errs...)

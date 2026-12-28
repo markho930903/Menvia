@@ -727,6 +727,7 @@ func TestRenameGroupUpdatesStartupAndRules(t *testing.T) {
 type autoLinkMockMenu struct {
 	allowed     map[string]bool
 	tokens      map[string]string
+	locTokens   map[string]string
 	links       map[string]string
 	atomicCalls int
 	failDetach  bool
@@ -735,7 +736,7 @@ type autoLinkMockMenu struct {
 func (f *autoLinkMockMenu) read() (mac.Registry, error) {
 	var s mac.Registry
 	for k, v := range f.allowed {
-		s.Apps = append(s.Apps, mac.App{ID: k, Allowed: v, LinkToken: f.tokens[k]})
+		s.Apps = append(s.Apps, mac.App{ID: k, Allowed: v, LinkToken: f.tokens[k], LocToken: f.locTokens[k]})
 	}
 	return s, nil
 }
@@ -817,11 +818,11 @@ func TestAutoLinksMissingSelfLocationOnFoldAndRestore(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), locTok) || !strings.Contains(string(b), fileTok) {
 		t.Fatalf("journal missing links: err=%v body=%s", err, b)
 	}
-	// MenuStatus must never expose LinkToken or file:///.
+	// MenuStatus must never expose LinkToken, LocToken or file:///.
 	reg, _ := f.read()
 	stJSON, _ := json.Marshal(m.status(reg))
-	if strings.Contains(string(stJSON), "LinkToken") || strings.Contains(string(stJSON), "file:///") || strings.Contains(string(stJSON), locTok) {
-		t.Fatalf("MenuStatus leaked link token: %s", stJSON)
+	if strings.Contains(string(stJSON), "LinkToken") || strings.Contains(string(stJSON), "LocToken") || strings.Contains(string(stJSON), "file:///") || strings.Contains(string(stJSON), locTok) {
+		t.Fatalf("MenuStatus leaked internal token: %s", stJSON)
 	}
 
 	// Peek must keep links attached while temporarily expanded.
@@ -1018,4 +1019,149 @@ func TestReconcileHealsOwnedWithSwitchOff(t *testing.T) {
 		t.Fatalf("expected ownedApp link healed and newApp left untouched: links=%v allowed=%v", f.links, f.allowed)
 	}
 	m.end()
+}
+
+func TestChangeSwitchesWriteFailureRollsBackForReconcile(t *testing.T) {
+	f := &autoLinkMockMenu{
+		allowed: map[string]bool{"a": true, "b": true},
+		tokens:  map[string]string{"b": "file:///stale"},
+		links:   map[string]string{},
+	}
+	failNext := &failingWriteMenu{autoLinkMockMenu: f}
+	m := newMenu(t.TempDir(), failNext)
+	m.layout.Groups[0].IDs = []string{"a"}
+	if err := m.run("switchOn", ""); err != nil {
+		t.Fatal(err)
+	}
+	defer m.end()
+
+	// Adding "b" while switchOn is true encounters a CAS conflict (plist unchanged).
+	failNext.failWrite = true
+	next := m.layout
+	next.Groups = []Group{{Name: "收纳", IDs: []string{"a", "b"}}}
+	if err := m.persistLayout(next); err == nil {
+		t.Fatal("expected persistLayout write failure")
+	}
+	if slices.Contains(m.owned, "b") || m.links["b"] != "" || m.seen["b"] {
+		t.Fatalf("failed changeSwitches left stale state for b: owned=%v links=%v seen=%v", m.owned, m.links, m.seen)
+	}
+	if !slices.Contains(m.owned, "a") || f.allowed["a"] {
+		t.Fatalf("existing folded app a was disturbed: owned=%v allowed=%v", m.owned, f.allowed)
+	}
+
+	// Once conflict clears, adding "b" succeeds cleanly.
+	failNext.failWrite = false
+	if err := m.persistLayout(next); err != nil {
+		t.Fatalf("retry persistLayout failed: %v", err)
+	}
+	if f.allowed["b"] || !slices.Contains(m.owned, "b") || f.links["b"] != "file:///stale" {
+		t.Fatalf("b was not folded on retry: allowed=%v owned=%v links=%v", f.allowed, m.owned, f.links)
+	}
+}
+
+func TestReconcileRefoldsControlCenterRecordReset(t *testing.T) {
+	origTok := "file:///tmp/go-build/old/Tessera"
+	newChildTok := "file:///tmp/go-build/new/Tessera"
+	locInitial := "loc:1111111111111111111111111111111111111111111111111111111111111111"
+	locFolded := "loc:2222222222222222222222222222222222222222222222222222222222222222"
+	locReset := "loc:3333333333333333333333333333333333333333333333333333333333333333"
+
+	f := &autoLinkMockMenu{
+		allowed:   map[string]bool{"ide": true, "plain": true},
+		tokens:    map[string]string{"ide": origTok},
+		locTokens: map[string]string{"ide": locInitial, "plain": locInitial},
+		links:     map[string]string{},
+	}
+	failNext := &failingWriteMenu{autoLinkMockMenu: f}
+	m := newMenu(t.TempDir(), failNext)
+	m.layout.Groups[0].IDs = []string{"ide", "plain"}
+	if err := m.run("switchOn", ""); err != nil {
+		t.Fatal(err)
+	}
+	defer m.end()
+
+	// Steady-state post-fold read records each app's folded LocToken.
+	f.locTokens["ide"] = locFolded
+	f.locTokens["plain"] = locFolded
+	if err := m.reconcileFoldSwitch(); err != nil {
+		t.Fatal(err)
+	}
+
+	// MenuStatus must never leak LocToken.
+	reg, _ := f.read()
+	if stJSON, _ := json.Marshal(m.status(reg)); strings.Contains(string(stJSON), "LocToken") || strings.Contains(string(stJSON), locFolded) {
+		t.Fatalf("MenuStatus leaked LocToken: %s", stJSON)
+	}
+
+	// 1. Simulate macOS overwriting ide's record when an unbundled child binary
+	// registers a status item: isAllowed resets to true and self-location is wiped.
+	f.allowed["ide"] = true
+	f.tokens["ide"] = newChildTok
+	f.locTokens["ide"] = locReset
+	if err := m.reconcileFoldSwitch(); err != nil {
+		t.Fatal(err)
+	}
+	if f.allowed["ide"] || !slices.Contains(m.owned, "ide") || f.links["ide"] != newChildTok {
+		t.Fatalf("record reset with wiped self-location was not re-folded: allowed=%v owned=%v links=%v", f.allowed, m.owned, f.links)
+	}
+
+	// 2. Simulate macOS resetting plain's isAllowed=true while mutating
+	// menuItemLocations (self-location still present, so LinkToken is empty,
+	// only LocToken changed).
+	f.allowed["plain"] = true
+	f.locTokens["plain"] = locReset
+	if err := m.reconcileFoldSwitch(); err != nil {
+		t.Fatal(err)
+	}
+	if f.allowed["plain"] || !slices.Contains(m.owned, "plain") {
+		t.Fatalf("record reset with changed LocToken was not re-folded: allowed=%v owned=%v", f.allowed, m.owned)
+	}
+
+	// Record post-refold LocToken for plain.
+	if err := m.reconcileFoldSwitch(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Transient write failure while re-folding a record reset keeps ownership
+	// during backoff (never misclassifies as externalRestored) and retries later.
+	f.allowed["ide"] = true
+	f.tokens["ide"] = newChildTok
+	f.locTokens["ide"] = locInitial
+	failNext.failWrite = true
+	if err := m.reconcileFoldSwitch(); err == nil {
+		t.Fatal("expected refold write failure")
+	}
+	if !slices.Contains(m.owned, "ide") {
+		t.Fatalf("failed refold dropped ownership: owned=%v", m.owned)
+	}
+	failNext.failWrite = false
+	// During backoff, reconcile is a no-op and must not drop ownership.
+	if err := m.reconcileFoldSwitch(); err != nil || !slices.Contains(m.owned, "ide") {
+		t.Fatalf("backoff dropped ownership: err=%v owned=%v", err, m.owned)
+	}
+	// After backoff expires, ide is re-folded cleanly.
+	m.mu.Lock()
+	delete(m.reconcileRetry, "ide")
+	m.mu.Unlock()
+	if err := m.reconcileFoldSwitch(); err != nil {
+		t.Fatal(err)
+	}
+	if f.allowed["ide"] || !slices.Contains(m.owned, "ide") || f.links["ide"] != newChildTok {
+		t.Fatalf("ide was not re-folded after backoff: allowed=%v owned=%v links=%v", f.allowed, m.owned, f.links)
+	}
+
+	// 4. Genuine manual enable in System Settings changes ONLY isAllowed=true
+	// (LinkToken stays empty, LocToken stays identical): must respect user and
+	// drop ownership + detach link without re-folding.
+	f.locTokens["ide"] = locFolded
+	if err := m.reconcileFoldSwitch(); err != nil {
+		t.Fatal(err)
+	}
+	f.allowed["ide"] = true
+	if err := m.reconcileFoldSwitch(); err != nil {
+		t.Fatal(err)
+	}
+	if !f.allowed["ide"] || slices.Contains(m.owned, "ide") || f.links["ide"] != "" {
+		t.Fatalf("manual System Settings toggle was overridden: allowed=%v owned=%v links=%v", f.allowed, m.owned, f.links)
+	}
 }

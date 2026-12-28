@@ -224,7 +224,7 @@ func (c *Control) Diagnostics() string {
 		source = "unknown"
 	}
 	c.menu.mu.Lock()
-	linkCount := len(c.menu.links)
+	linkCount := c.menu.linkCountLocked()
 	c.menu.mu.Unlock()
 	return fmt.Sprintf(
 		"Menvia %s (darwin)\nSource: %s\nIssue: %s\nAccessibility: %t\nManaged: %d\nFolded: %d\nStillVisible: %d\nRepairable: %d\nLinks: %d\nTier: %s\nMode: %s\nActiveScene: %d\nSwitchOn: %t",

@@ -114,22 +114,24 @@ func (systemMenu) setPositions(p mac.MenuPositions, restore bool) error {
 }
 
 type menuRecovery struct {
-	IDs       []string
-	Positions mac.MenuPositions
-	Links     map[string]string `json:",omitempty"`
+	IDs        []string
+	Positions  mac.MenuPositions
+	Links      map[string]string   `json:",omitempty"`
+	ExtraLinks map[string][]string `json:",omitempty"`
 }
 
 type menuEngine struct {
-	saveMu    sync.Mutex
-	resume    []string
-	mu        sync.Mutex
-	dir       string
-	driver    menuDriver
-	layout    Layout
-	owned     []string
-	positions mac.MenuPositions
-	links     map[string]string
-	verify    menuVerification
+	saveMu     sync.Mutex
+	resume     []string
+	mu         sync.Mutex
+	dir        string
+	driver     menuDriver
+	layout     Layout
+	owned      []string
+	positions  mac.MenuPositions
+	links      map[string]string
+	extraLinks map[string][]string
+	verify     menuVerification
 	// A single app may have status items registered by several helpers.
 	positionOwners  map[string]string
 	preview         string
@@ -143,6 +145,7 @@ type menuEngine struct {
 	closed          bool
 	guard           *os.File
 	seen            map[string]bool
+	locTokens       map[string]string
 	reconcileRetry  map[string]time.Time
 	autoHeal        bool
 	onChange        func()
@@ -294,9 +297,74 @@ func (m *menuEngine) startSession() error {
 	// These belong to the user and must not trigger a takeover warning.
 	return nil
 }
+func cloneExtraLinks(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string][]string, len(src))
+	for k, v := range src {
+		if len(v) > 0 {
+			dst[k] = slices.Clone(v)
+		}
+	}
+	if len(dst) == 0 {
+		return nil
+	}
+	return dst
+}
+
+func (m *menuEngine) hasLinksLocked() bool {
+	if len(m.links) > 0 {
+		return true
+	}
+	for _, extra := range m.extraLinks {
+		if len(extra) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *menuEngine) linkCountLocked() int {
+	n := len(m.links)
+	for _, extra := range m.extraLinks {
+		n += len(extra)
+	}
+	return n
+}
+
+func (m *menuEngine) addLinkLocked(id, token string) {
+	if m.links == nil {
+		m.links = make(map[string]string)
+	}
+	if existing := m.links[id]; existing == "" {
+		m.links[id] = token
+		return
+	} else if existing == token || slices.Contains(m.extraLinks[id], token) {
+		return
+	}
+	if m.extraLinks == nil {
+		m.extraLinks = make(map[string][]string)
+	}
+	m.extraLinks[id] = append(m.extraLinks[id], token)
+}
+
+func (m *menuEngine) replaceLinkLocked(id, token string) {
+	if m.links == nil {
+		m.links = make(map[string]string)
+	}
+	m.links[id] = token
+	delete(m.extraLinks, id)
+}
+
 func (m *menuEngine) record(ids []string) error {
-	if len(m.positions) > 0 || len(m.links) > 0 {
-		return writeJSON(m.journal(), menuRecovery{IDs: ids, Positions: m.positions, Links: m.links})
+	if len(m.positions) > 0 || m.hasLinksLocked() {
+		return writeJSON(m.journal(), menuRecovery{
+			IDs:        ids,
+			Positions:  m.positions,
+			Links:      m.links,
+			ExtraLinks: m.extraLinks,
+		})
 	}
 	if len(ids) == 0 {
 		if e := os.Remove(m.journal()); e != nil && !os.IsNotExist(e) {
@@ -325,7 +393,7 @@ func (m *menuEngine) recoverLocked() (err error) {
 	}
 	// Older journals and ordinary folds contain only the visibility switches.
 	var saved menuRecovery
-	if json.Unmarshal(b, &saved.IDs) != nil && (json.Unmarshal(b, &saved) != nil || (len(saved.Positions) == 0 && len(saved.Links) == 0)) {
+	if json.Unmarshal(b, &saved.IDs) != nil && (json.Unmarshal(b, &saved) != nil || (len(saved.Positions) == 0 && len(saved.Links) == 0 && len(saved.ExtraLinks) == 0)) {
 		return errors.New("恢复记录损坏，请在系统设置中检查菜单栏")
 	}
 	for _, id := range saved.IDs {
@@ -338,7 +406,17 @@ func (m *menuEngine) recoverLocked() (err error) {
 			return errors.New("恢复记录包含无效条目")
 		}
 	}
-	m.owned, m.positions, m.links = saved.IDs, saved.Positions, saved.Links
+	for id, extras := range saved.ExtraLinks {
+		if !validID(id) {
+			return errors.New("恢复记录包含无效条目")
+		}
+		for _, original := range extras {
+			if !validLinkToken(original) {
+				return errors.New("恢复记录包含无效条目")
+			}
+		}
+	}
+	m.owned, m.positions, m.links, m.extraLinks = saved.IDs, saved.Positions, saved.Links, saved.ExtraLinks
 	return m.apply(nil)
 }
 
@@ -444,8 +522,97 @@ func (m *menuEngine) writeChanges(diff map[string]bool, attach map[string]string
 	return nil
 }
 
+// isRecordResetLocked reports whether macOS Control Center overwrote an owned
+// app's record (e.g. an unbundled child binary registered a status item under
+// its parent IDE/terminal, resetting isAllowed=true and replacing
+// menuItemLocations) rather than the user toggling the switch in System
+// Settings (which changes only isAllowed and leaves menuItemLocations intact).
+func (m *menuEngine) isRecordResetLocked(a mac.App, canLink bool) bool {
+	if a.HostsTray {
+		return false
+	}
+	if canLink && a.LinkToken != "" && validLinkToken(a.LinkToken) {
+		return true
+	}
+	prevLoc := m.locTokens[a.ID]
+	return a.LocToken != "" && prevLoc != "" && a.LocToken != prevLoc
+}
+
+func (m *menuEngine) setLocTokenLocked(id, token string) {
+	if token == "" {
+		return
+	}
+	if m.locTokens == nil {
+		m.locTokens = make(map[string]string)
+	}
+	m.locTokens[id] = token
+}
+
+// reconcileWriteFailureLocked inspects actual plist state after a failed fold
+// write so newly-owned IDs whose write did not land (e.g. CAS conflict) are
+// not left in m.owned and later misclassified as externalRestored, while any
+// partial write that did land stays journaled for exit recovery.
+func (m *menuEngine) reconcileWriteFailureLocked(dropIfAllowed []string, backoffIDs []string, prevLinks map[string]string, prevExtra map[string][]string, attachLinks map[string]string, now time.Time) {
+	if m.reconcileRetry == nil {
+		m.reconcileRetry = make(map[string]time.Time)
+	}
+	backoff := now.Add(10 * time.Second)
+	for _, id := range dropIfAllowed {
+		m.reconcileRetry[id] = backoff
+	}
+	for _, id := range backoffIDs {
+		m.reconcileRetry[id] = backoff
+	}
+	for id := range attachLinks {
+		m.reconcileRetry[id] = backoff
+	}
+	after, readErr := m.driver.read()
+	if readErr != nil {
+		return
+	}
+	actualAllowed := make(map[string]bool, len(after.Apps))
+	actualToken := make(map[string]string, len(after.Apps))
+	for _, a := range after.Apps {
+		if validID(a.ID) {
+			actualAllowed[a.ID] = a.Allowed
+			actualToken[a.ID] = a.LinkToken
+		}
+	}
+	reconciled := slices.Clone(m.owned)
+	for _, id := range dropIfAllowed {
+		if allowed, ok := actualAllowed[id]; !ok || allowed {
+			reconciled = slices.DeleteFunc(reconciled, func(x string) bool { return x == id })
+			delete(m.seen, id)
+			delete(m.locTokens, id)
+		}
+	}
+	for id, tok := range attachLinks {
+		if actualToken[id] == tok {
+			if prev, had := prevLinks[id]; had {
+				if m.links == nil {
+					m.links = make(map[string]string)
+				}
+				m.links[id] = prev
+			} else {
+				delete(m.links, id)
+			}
+			if prevE, hadE := prevExtra[id]; hadE {
+				if m.extraLinks == nil {
+					m.extraLinks = make(map[string][]string)
+				}
+				m.extraLinks[id] = slices.Clone(prevE)
+			} else {
+				delete(m.extraLinks, id)
+			}
+		}
+	}
+	m.owned = reconciled
+	_ = m.record(m.owned)
+}
+
 // reconcileFoldSwitch catches applications that register their status item
-// after the initial startup fold (when switchOn is true), and heals missing
+// after the initial startup fold (when switchOn is true), re-folds owned items
+// whose Control Center record was overwritten by macOS, and heals missing
 // menuItemLocations links on already-owned items (even when folded via group
 // or scene with switchOn false).
 func (m *menuEngine) reconcileFoldSwitch() error {
@@ -469,14 +636,30 @@ func (m *menuEngine) reconcileFoldSwitch() error {
 	attachLinks := make(map[string]string)
 	externalRestored := make(map[string]bool)
 	var prepare []string
+	var refolded []string
 	for _, a := range state.Apps {
 		if !validID(a.ID) {
 			continue
 		}
 		current[a.ID] = true
+		if m.verify.cycling[a.ID] {
+			m.seen[a.ID] = true
+			continue
+		}
 		owned := slices.Contains(m.owned, a.ID)
 		if owned && a.Allowed {
 			m.seen[a.ID] = true
+			if retryAt, backingOff := m.reconcileRetry[a.ID]; backingOff && now.Before(retryAt) {
+				continue
+			}
+			if slices.Contains(layoutIDs, a.ID) && m.isRecordResetLocked(a, canLink) {
+				changes[a.ID] = false
+				refolded = append(refolded, a.ID)
+				if canLink && a.LinkToken != "" && validLinkToken(a.LinkToken) {
+					attachLinks[a.ID] = a.LinkToken
+				}
+				continue
+			}
 			externalRestored[a.ID] = true
 			continue
 		}
@@ -488,6 +671,8 @@ func (m *menuEngine) reconcileFoldSwitch() error {
 		if owned && !a.HostsTray && !a.Allowed && slices.Contains(layoutIDs, a.ID) {
 			if canLink && a.LinkToken != "" && validLinkToken(a.LinkToken) {
 				attachLinks[a.ID] = a.LinkToken
+			} else {
+				m.setLocTokenLocked(a.ID, a.LocToken)
 			}
 			continue
 		}
@@ -508,6 +693,11 @@ func (m *menuEngine) reconcileFoldSwitch() error {
 				delete(m.seen, id)
 			}
 		}
+		for id := range m.locTokens {
+			if !current[id] {
+				delete(m.locTokens, id)
+			}
+		}
 		for id, retryAt := range m.reconcileRetry {
 			if !current[id] || !now.Before(retryAt) {
 				delete(m.reconcileRetry, id)
@@ -524,64 +714,22 @@ func (m *menuEngine) reconcileFoldSwitch() error {
 		}
 		prevOwned := slices.Clone(m.owned)
 		prevLinks := maps.Clone(m.links)
+		prevExtra := cloneExtraLinks(m.extraLinks)
 		next := slices.Clone(m.owned)
 		next = append(next, prepare...)
-		if len(attachLinks) > 0 {
-			nextLinks := maps.Clone(m.links)
-			if nextLinks == nil {
-				nextLinks = make(map[string]string, len(attachLinks))
-			}
-			maps.Copy(nextLinks, attachLinks)
-			m.links = nextLinks
+		for id, tok := range attachLinks {
+			m.replaceLinkLocked(id, tok)
 		}
 		if err := m.record(next); err != nil {
 			m.links = prevLinks
+			m.extraLinks = prevExtra
 			return err
 		}
 		m.owned = next
 		changed = true
 		if err := m.writeChanges(changes, attachLinks); err != nil {
 			m.warning = err.Error()
-			if m.reconcileRetry == nil {
-				m.reconcileRetry = make(map[string]time.Time)
-			}
-			backoff := now.Add(10 * time.Second)
-			for id := range changes {
-				m.reconcileRetry[id] = backoff
-			}
-			for id := range attachLinks {
-				m.reconcileRetry[id] = backoff
-			}
-			// Reconcile ownership against actual plist state so a transient write
-			// failure (e.g. CAS conflict) is not misclassified as externalRestored.
-			if after, readErr := m.driver.read(); readErr == nil {
-				actualAllowed := make(map[string]bool, len(after.Apps))
-				actualToken := make(map[string]string, len(after.Apps))
-				for _, a := range after.Apps {
-					if validID(a.ID) {
-						actualAllowed[a.ID] = a.Allowed
-						actualToken[a.ID] = a.LinkToken
-					}
-				}
-				reconciled := slices.Clone(m.owned)
-				for _, id := range prepare {
-					if allowed, ok := actualAllowed[id]; !ok || allowed {
-						reconciled = slices.DeleteFunc(reconciled, func(x string) bool { return x == id })
-						delete(m.seen, id)
-					}
-				}
-				for id, tok := range attachLinks {
-					if actualToken[id] == tok {
-						if prev, had := prevLinks[id]; had {
-							m.links[id] = prev
-						} else {
-							delete(m.links, id)
-						}
-					}
-				}
-				m.owned = reconciled
-				_ = m.record(m.owned)
-			}
+			m.reconcileWriteFailureLocked(prepare, refolded, prevLinks, prevExtra, attachLinks, now)
 			if !slices.Equal(m.owned, prevOwned) || len(attachLinks) > 0 {
 				m.switchesChanged()
 			}
@@ -589,19 +737,24 @@ func (m *menuEngine) reconcileFoldSwitch() error {
 		}
 		for id := range changes {
 			delete(m.reconcileRetry, id)
+			delete(m.locTokens, id)
 		}
 		for id := range attachLinks {
 			delete(m.reconcileRetry, id)
+			delete(m.locTokens, id)
 		}
 	}
 	var restoreErr error
 	if len(externalRestored) > 0 {
+		for id := range externalRestored {
+			delete(m.locTokens, id)
+		}
 		nextOwned := slices.DeleteFunc(slices.Clone(m.owned), func(id string) bool {
 			return externalRestored[id]
 		})
-		previousLinks := len(m.links)
+		previousLinks := m.linkCountLocked()
 		restoreErr = m.restoreLinks(nextOwned, nil)
-		if previousLinks != len(m.links) || !slices.Equal(m.owned, nextOwned) {
+		if previousLinks != m.linkCountLocked() || !slices.Equal(m.owned, nextOwned) {
 			changed = true
 			if err := m.record(nextOwned); err != nil {
 				return errors.Join(restoreErr, err)
@@ -682,7 +835,7 @@ func (m *menuEngine) changeSwitches(want []string, opening string, resume []stri
 	if m.recoveryPending {
 		return errors.New("图标恢复未完成，请检查菜单栏权限并重试。")
 	}
-	if len(want) == 0 && len(m.owned) == 0 && len(m.links) == 0 {
+	if len(want) == 0 && len(m.owned) == 0 && !m.hasLinksLocked() {
 		return nil
 	}
 	state, err := m.driver.read()
@@ -697,6 +850,8 @@ func (m *menuEngine) changeSwitches(want []string, opening string, resume []stri
 	diff := map[string]bool{}
 	attachLinks := map[string]string{}
 	var next []string
+	var foldedIDs []string
+	appLocTokens := make(map[string]string, len(state.Apps))
 	prepare := slices.Clone(m.owned)
 	missing := make(map[string]bool, len(m.owned))
 	for _, id := range m.owned {
@@ -708,21 +863,34 @@ func (m *menuEngine) changeSwitches(want []string, opening string, resume []stri
 		}
 		current[a.ID] = true
 		m.seen[a.ID] = true
+		if a.LocToken != "" {
+			appLocTokens[a.ID] = a.LocToken
+		}
 		managed := missing[a.ID]
 		delete(missing, a.ID)
 		target := !a.HostsTray && slices.Contains(want, a.ID)
 		switch {
+		case managed && a.Allowed && target && (m.verify.cycling[a.ID] || m.isRecordResetLocked(a, canLink)):
+			diff[a.ID] = false
+			foldedIDs = append(foldedIDs, a.ID)
+			next = append(next, a.ID)
+			if canLink && a.LinkToken != "" && validLinkToken(a.LinkToken) {
+				attachLinks[a.ID] = a.LinkToken
+			}
 		case managed && a.Allowed: // User switched an icon on outside Menvia.
 			continue
 		case managed && target:
 			next = append(next, a.ID)
 			if canLink && a.LinkToken != "" && validLinkToken(a.LinkToken) {
 				attachLinks[a.ID] = a.LinkToken
+			} else {
+				m.setLocTokenLocked(a.ID, a.LocToken)
 			}
 		case managed:
 			diff[a.ID] = true
 		case target && a.Allowed:
 			diff[a.ID] = false
+			foldedIDs = append(foldedIDs, a.ID)
 			next = append(next, a.ID)
 			prepare = append(prepare, a.ID)
 			if canLink && a.LinkToken != "" && validLinkToken(a.LinkToken) {
@@ -734,6 +902,11 @@ func (m *menuEngine) changeSwitches(want []string, opening string, resume []stri
 		for id := range m.seen {
 			if !current[id] {
 				delete(m.seen, id)
+			}
+		}
+		for id := range m.locTokens {
+			if !current[id] {
+				delete(m.locTokens, id)
 			}
 		}
 	}
@@ -751,16 +924,13 @@ func (m *menuEngine) changeSwitches(want []string, opening string, resume []stri
 			}
 		}
 		prevLinks := maps.Clone(m.links)
-		if len(attachLinks) > 0 {
-			nextLinks := maps.Clone(m.links)
-			if nextLinks == nil {
-				nextLinks = make(map[string]string, len(attachLinks))
-			}
-			maps.Copy(nextLinks, attachLinks)
-			m.links = nextLinks
+		prevExtra := cloneExtraLinks(m.extraLinks)
+		for id, tok := range attachLinks {
+			m.replaceLinkLocked(id, tok)
 		}
 		if err = m.record(prepare); err != nil {
 			m.links = prevLinks
+			m.extraLinks = prevExtra
 			return err
 		}
 		m.owned = prepare
@@ -769,17 +939,36 @@ func (m *menuEngine) changeSwitches(want []string, opening string, resume []stri
 			m.placeLeft(opening)
 		}
 		if err = m.writeChanges(diff, attachLinks); err != nil {
-			// Preserve every possible owner for an independent retry on exit.
+			// Preserve any partial write for recovery on exit, while rolling back
+			// untouched fold attempts so reconcileFoldSwitch retries them cleanly.
 			m.warning = err.Error()
+			if len(foldedIDs) > 0 || len(attachLinks) > 0 {
+				m.reconcileWriteFailureLocked(foldedIDs, nil, prevLinks, prevExtra, attachLinks, time.Now())
+			}
 			return err
 		}
+		for id, allowed := range diff {
+			if allowed || attachLinks[id] != "" {
+				delete(m.locTokens, id)
+			} else {
+				m.setLocTokenLocked(id, appLocTokens[id])
+			}
+		}
+		for id := range attachLinks {
+			delete(m.locTokens, id)
+		}
 	}
-	previousLinks := len(m.links)
+	previousLinks := m.linkCountLocked()
 	if err = m.restoreLinks(next, resume); err != nil {
 		m.warning = err.Error()
 		return err
 	}
-	if previousLinks != len(m.links) || !slices.Equal(m.owned, next) {
+	for id := range m.locTokens {
+		if !slices.Contains(next, id) {
+			delete(m.locTokens, id)
+		}
+	}
+	if previousLinks != m.linkCountLocked() || !slices.Equal(m.owned, next) {
 		if len(diff) == 0 && len(attachLinks) == 0 {
 			defer m.switchesChanged()
 		}
@@ -1093,15 +1282,16 @@ func (m *menuEngine) status(v mac.Registry) MenuStatus {
 	layout.Groups = groups
 	layout.StartupGroups = slices.Clone(m.layout.StartupGroups)
 	apps := v.Apps
-	if slices.ContainsFunc(apps, func(a mac.App) bool { return a.LinkToken != "" }) {
+	if slices.ContainsFunc(apps, func(a mac.App) bool { return a.LinkToken != "" || a.LocToken != "" }) {
 		apps = slices.Clone(apps)
 		for i := range apps {
 			apps[i].LinkToken = ""
+			apps[i].LocToken = ""
 		}
 	}
 	status := MenuStatus{
 		Source: v.Source, Issue: v.Issue, Layout: layout, Apps: apps, Preview: m.preview,
-		NeedsRestore: m.recoveryPending || len(m.positions) > 0 || len(m.links) > 0,
+		NeedsRestore: m.recoveryPending || len(m.positions) > 0 || m.hasLinksLocked(),
 		SwitchOn:     m.switchOn,
 		Trusted:      v.Trusted,
 		Remaining:    max(0, int(time.Until(m.until).Seconds()+.99)), Warning: m.warning,

@@ -897,9 +897,12 @@ static id menu(BOOL detailed) {
             [apps addObject:appInfoWithRunning(key, nil, allowed, running, nil)];
         } else {
             NSString *linkToken = host ? @"" : (missingSelfToken(a[i + 1]) ?: @"");
+            NSString *locToken = host ? @"" : (canonicalLocationsToken(a[i + 1][@"menuItemLocations"]) ?: @"");
             NSMutableDictionary *entry = [@{@"ID" : key, @"Allowed" : @(allowed), @"HostsTray" : @(host)} mutableCopy];
             if (linkToken.length > 0)
                 entry[@"LinkToken"] = linkToken;
+            if (locToken.length > 0)
+                entry[@"LocToken"] = locToken;
             [apps addObject:entry];
         }
     }

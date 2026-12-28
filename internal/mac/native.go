@@ -61,6 +61,7 @@ type App struct {
 	Running, Allowed     bool
 	HostsTray            bool   `json:",omitempty"`
 	LinkToken            string `json:",omitempty"`
+	LocToken             string `json:",omitempty"`
 }
 type Registry struct {
 	Source, Issue string
